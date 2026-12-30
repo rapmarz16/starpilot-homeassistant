@@ -129,7 +129,9 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
 
     await async_sync_frontend(hass)
     assert DASHBOARD_URL_PATH in hass.data["frontend_panels"]
+    assert hass.data["frontend_panels"][DASHBOARD_URL_PATH]["sidebar_icon"] == "starpilot:logo"
     assert hass.data["frontend_panels"][DASHBOARD_URL_PATH]["config"] == {"mode": "storage"}
+    assert any("starpilot-icons.js" in u for u in hass.data.get("extra_js_urls", set()))
     dashboard = hass.data["lovelace"].dashboards[DASHBOARD_URL_PATH]
     assert dashboard.mode == "storage"
 

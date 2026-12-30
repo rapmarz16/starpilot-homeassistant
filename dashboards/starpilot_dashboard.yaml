@@ -16,7 +16,7 @@ title: StarPilot
 views:
   - title: Galaxy Overview
     path: starpilot
-    icon: mdi:star-four-points
+    icon: starpilot:logo
     type: sections
     max_columns: 3
     dense_section_placement: true
@@ -54,7 +54,7 @@ views:
             grid_options:
               columns: full
             content: >
-              ## <ha-icon icon="mdi:star-four-points"></ha-icon> StarPilot Galaxy
+              ## <ha-icon icon="starpilot:logo"></ha-icon> StarPilot Galaxy
 
               **Status:** {{ states('sensor.starpilot_vehicle_state') | title }}
               · **Link:** {{ 'Online' if is_state('binary_sensor.starpilot_online', 'on') else 'Offline' }}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from pathlib import Path
 import re
 from typing import Any
 
@@ -20,8 +21,11 @@ _LOGGER = logging.getLogger(__name__)
 THEME_NAME = "StarPilot Galaxy"
 DASHBOARD_URL_PATH = "starpilot-galaxy"
 DASHBOARD_TITLE = "StarPilot"
-DASHBOARD_ICON = "mdi:star-four-points"
+DASHBOARD_ICON = "starpilot:logo"
+ICON_JS_URL_PATH = "/starpilot/starpilot-icons.js"
+ICON_JS_EXTRA_URL = f"{ICON_JS_URL_PATH}?v=1"
 _FRONTEND_STATE_KEY = f"{DOMAIN}_frontend_state"
+_STATIC_REGISTERED_KEY = f"{DOMAIN}_static_registered"
 
 # Official StarPilot Galaxy UI tokens (from StarPilotHQ/StarPilot galaxy.css)
 STARPILOT_GALAXY_THEME: dict[str, Any] = {
@@ -343,7 +347,7 @@ def build_car_view(
     if model_id := e.get("sensor_active_model"):
         hero_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
 
-    hero_content = f'## <ha-icon icon="mdi:star-four-points"></ha-icon> {car_name}'
+    hero_content = f'## <ha-icon icon="{DASHBOARD_ICON}"></ha-icon> {car_name}'
     if hero_parts:
         hero_content += "\n" + " · ".join(hero_parts)
 
@@ -860,14 +864,63 @@ def async_unregister_theme(hass: HomeAssistant) -> None:
             _fire_themes_updated(hass)
 
 
+async def async_register_icons(hass: HomeAssistant) -> None:
+    """Serve and register the `starpilot:logo` custom SVG icon for sidebar & cards."""
+    js_file = Path(__file__).parent / "static" / "starpilot-icons.js"
+    if not js_file.is_file():
+        return
+
+    http = getattr(hass, "http", None)
+    if http is not None and not hass.data.get(_STATIC_REGISTERED_KEY):
+        if hasattr(http, "async_register_static_paths"):
+            from homeassistant.components.http import StaticPathConfig
+
+            await http.async_register_static_paths(
+                [StaticPathConfig(ICON_JS_URL_PATH, str(js_file), cache_headers=True)]
+            )
+            hass.data[_STATIC_REGISTERED_KEY] = True
+        elif hasattr(http, "register_static_path"):
+            http.register_static_path(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
+            hass.data[_STATIC_REGISTERED_KEY] = True
+
+    try:
+        from homeassistant.components import frontend
+
+        if hasattr(frontend, "add_extra_js_url"):
+            frontend.add_extra_js_url(hass, ICON_JS_EXTRA_URL)
+            state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
+            state["icon_js_registered"] = True
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Skipping StarPilot custom icon JS registration: %s", err)
+
+
+def _async_unregister_icons(hass: HomeAssistant) -> None:
+    """Unregister the extra JS URL when the last StarPilot entry is unloaded."""
+    state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
+    if state and state.pop("icon_js_registered", False):
+        try:
+            from homeassistant.components import frontend
+
+            if hasattr(frontend, "remove_extra_js_url"):
+                frontend.remove_extra_js_url(hass, ICON_JS_EXTRA_URL)
+        except Exception as err:  # pragma: no cover - defensive
+            _LOGGER.debug("Unable to unregister StarPilot custom icon JS: %s", err)
+
+
 async def async_sync_frontend(hass: HomeAssistant) -> None:
-    """Register or remove the built-in StarPilot theme and editable Storage Dashboard."""
+    """Register or remove the built-in StarPilot icons, theme, and editable Storage Dashboard."""
     coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
     if not coordinators:
         _async_remove_dashboard(hass)
         async_unregister_theme(hass)
+        _async_unregister_icons(hass)
         hass.data.pop(_FRONTEND_STATE_KEY, None)
         return
+
+    try:
+        await async_register_icons(hass)
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Skipping built-in StarPilot icon registration: %s", err)
 
     try:
         async_register_theme(hass)

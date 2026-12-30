@@ -49,6 +49,7 @@ def _install_ha_shims() -> None:
 
     _make_mod("homeassistant.components")
     fe_mod = _make_mod("homeassistant.components.frontend")
+    http_mod = _make_mod("homeassistant.components.http")
     bin_mod = _make_mod("homeassistant.components.binary_sensor")
     btn_mod = _make_mod("homeassistant.components.button")
     cam_mod = _make_mod("homeassistant.components.camera")
@@ -426,9 +427,25 @@ def _install_ha_shims() -> None:
     def _remove_panel(hass: Any, frontend_url_path: str) -> None:
         hass.data.get("frontend_panels", {}).pop(frontend_url_path, None)
 
+    def _add_extra_js_url(hass: Any, url: str, es5: bool = False) -> None:
+        hass.data.setdefault("extra_js_urls", set()).add(url)
+
+    def _remove_extra_js_url(hass: Any, url: str, es5: bool = False) -> None:
+        hass.data.setdefault("extra_js_urls", set()).discard(url)
+
     fe_mod.DATA_THEMES = "frontend_themes"
     fe_mod.async_register_built_in_panel = _register_panel
     fe_mod.async_remove_panel = _remove_panel
+    fe_mod.add_extra_js_url = _add_extra_js_url
+    fe_mod.remove_extra_js_url = _remove_extra_js_url
+
+    @dataclass
+    class StaticPathConfig:
+        url_path: str
+        path: str
+        cache_headers: bool = True
+
+    http_mod.StaticPathConfig = StaticPathConfig
 
     def _dr_async_get(hass: Any) -> _DeviceRegistry:
         reg = getattr(hass, "_device_registry", None)
