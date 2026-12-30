@@ -21,10 +21,12 @@ from .const import (
     SERVICE_CAPTURE_SNAPSHOT,
     SERVICE_CHECK_UPDATES,
     SERVICE_CLEAR_DESTINATION,
+    SERVICE_REBUILD_DASHBOARD,
     SERVICE_REFRESH,
     SERVICE_SEND_DESTINATION,
 )
 from .coordinator import StarPilotDataUpdateCoordinator
+from .frontend import async_rebuild_dashboard
 
 SEND_DESTINATION_SCHEMA = vol.Schema(
     {
@@ -145,6 +147,11 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError(f"Camera '{camera_id}' is not initialized")
             await cam.async_capture_snapshot(force=False)
 
+    async def handle_rebuild_dashboard(_call: ServiceCall) -> None:
+        if not hass.data.get(DOMAIN):
+            raise ServiceValidationError("No StarPilot devices are configured")
+        await async_rebuild_dashboard(hass)
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_SEND_DESTINATION,
@@ -175,6 +182,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         handle_capture_snapshot,
         schema=CAPTURE_SNAPSHOT_SCHEMA,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REBUILD_DASHBOARD,
+        handle_rebuild_dashboard,
+        schema=vol.Schema({}),
+    )
 
 
 def async_unregister_services(hass: HomeAssistant) -> None:
@@ -185,6 +198,7 @@ def async_unregister_services(hass: HomeAssistant) -> None:
         SERVICE_CHECK_UPDATES,
         SERVICE_REFRESH,
         SERVICE_CAPTURE_SNAPSHOT,
+        SERVICE_REBUILD_DASHBOARD,
     ):
         if hass.services.has_service(DOMAIN, service_name):
             hass.services.async_remove(DOMAIN, service_name)

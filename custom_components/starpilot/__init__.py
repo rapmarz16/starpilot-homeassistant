@@ -53,7 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) ->
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_register_services(hass)
-    async_sync_frontend(hass)
+    await async_sync_frontend(hass)
     return True
 
 
@@ -70,5 +70,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -
                 await session.close()
         if not domain_data:
             async_unregister_services(hass)
-        async_sync_frontend(hass)
+        await async_sync_frontend(hass)
     return unload_ok

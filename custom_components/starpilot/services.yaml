@@ -104,3 +104,7 @@ capture_snapshot:
             - wide
             - narrow
             - cabin
+
+rebuild_dashboard:
+  name: Rebuild StarPilot dashboard
+  description: Reset and regenerate the editable built-in StarPilot sidebar dashboard from all currently configured StarPilot cars (overwrites any manual layout edits on that dashboard).

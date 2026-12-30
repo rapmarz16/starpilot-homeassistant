@@ -26,6 +26,7 @@ from custom_components.starpilot.const import (
     SERVICE_CAPTURE_SNAPSHOT,
     SERVICE_CHECK_UPDATES,
     SERVICE_CLEAR_DESTINATION,
+    SERVICE_REBUILD_DASHBOARD,
     SERVICE_REFRESH,
     SERVICE_SEND_DESTINATION,
 )
@@ -184,6 +185,7 @@ def test_manifests_hassfest_strings_blueprints_and_dashboard_valid() -> None:
         SERVICE_CHECK_UPDATES,
         SERVICE_REFRESH,
         SERVICE_CAPTURE_SNAPSHOT,
+        SERVICE_REBUILD_DASHBOARD,
     }
 
     class _HABlueprintLoader(yaml.SafeLoader):

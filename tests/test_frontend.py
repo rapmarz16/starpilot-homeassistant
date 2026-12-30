@@ -19,6 +19,7 @@ from custom_components.starpilot.frontend import (
     DASHBOARD_URL_PATH,
     STARPILOT_GALAXY_THEME,
     THEME_NAME,
+    async_rebuild_dashboard,
     async_sync_frontend,
 )
 
@@ -78,7 +79,7 @@ async def test_auto_theme_registration_reload_survival_and_cleanup() -> None:
         prefix="my_sedan",
     )
 
-    async_sync_frontend(hass)
+    await async_sync_frontend(hass)
     assert THEME_NAME in hass.data["frontend_themes"]
     assert hass.data["frontend_themes"][THEME_NAME]["primary-color"] == "#9d72ff"
     assert set(hass.data["frontend_themes"][THEME_NAME]["modes"].keys()) == {
@@ -98,14 +99,14 @@ async def test_auto_theme_registration_reload_survival_and_cleanup() -> None:
 
     # Unloading the last StarPilot entry cleans up theme & panel
     hass.data[DOMAIN].clear()
-    async_sync_frontend(hass)
+    await async_sync_frontend(hass)
     assert THEME_NAME not in hass.data["frontend_themes"]
     assert DASHBOARD_URL_PATH not in hass.data["lovelace"].dashboards
     assert DASHBOARD_URL_PATH not in hass.data.get("frontend_panels", {})
 
 
 async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() -> None:
-    """Built-in StarPilot sidebar dashboard dynamically binds real entity IDs for each car."""
+    """Editable Storage Dashboard seeds once, preserves user edits across updates, and rebuilds on demand."""
     hass = HomeAssistant()
     hass.data["frontend_themes"] = {}
     hass.data["lovelace"] = SimpleNamespace(dashboards={})
@@ -125,9 +126,11 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
         prefix="civic_touring",
     )
 
-    async_sync_frontend(hass)
+    await async_sync_frontend(hass)
     assert DASHBOARD_URL_PATH in hass.data["frontend_panels"]
+    assert hass.data["frontend_panels"][DASHBOARD_URL_PATH]["config"] == {"mode": "storage"}
     dashboard = hass.data["lovelace"].dashboards[DASHBOARD_URL_PATH]
+    assert dashboard.mode == "storage"
 
     cfg = await dashboard.async_load(False)
     info = await dashboard.async_get_info()
@@ -150,10 +153,26 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     sentry_cards = cfg["views"][0]["sections"][-1]["cards"]
     assert all(c["type"] != "picture-entity" for c in sentry_cards)
 
-    # Disabling show_sidebar_dashboard on all entries removes sidebar panel
+    # User customizes their dashboard via HA UI -> edits MUST survive updates / reloads!
+    user_custom = {"title": "My Custom StarPilot", "views": [{"title": "Custom Tab"}]}
+    await dashboard.async_save(user_custom)
+
+    # Simulate restart / HACS update (dashboards dict cleared, storage persists)
+    hass.data["lovelace"].dashboards.clear()
+    await async_sync_frontend(hass)
+    reloaded_dash = hass.data["lovelace"].dashboards[DASHBOARD_URL_PATH]
+    assert await reloaded_dash.async_load(False) == user_custom
+
+    # Explicit rebuild regenerates from current cars
+    await async_rebuild_dashboard(hass)
+    rebuilt = await hass.data["lovelace"].dashboards[DASHBOARD_URL_PATH].async_load(False)
+    assert rebuilt["title"] == "StarPilot"
+    assert len(rebuilt["views"]) == 2
+
+    # Disabling show_sidebar_dashboard removes sidebar panel without wiping storage
     for coord in hass.data[DOMAIN].values():
         coord.entry.options[CONF_SHOW_SIDEBAR_DASHBOARD] = False
-    async_sync_frontend(hass)
+    await async_sync_frontend(hass)
     assert DASHBOARD_URL_PATH not in hass.data["lovelace"].dashboards
     assert DASHBOARD_URL_PATH not in hass.data["frontend_panels"]
     # Built-in theme stays available for users' custom dashboards

@@ -656,19 +656,26 @@ def build_dashboard_config(hass: HomeAssistant) -> dict[str, Any]:
     }
 
 
-class StarPilotLovelaceDashboard:
-    """Dynamic LovelaceConfig backed by live StarPilot entity registry entries."""
+DASHBOARD_ITEM_CONFIG: dict[str, Any] = {
+    "id": DASHBOARD_URL_PATH,
+    "url_path": DASHBOARD_URL_PATH,
+    "mode": "storage",
+    "title": DASHBOARD_TITLE,
+    "icon": DASHBOARD_ICON,
+    "show_in_sidebar": True,
+    "require_admin": False,
+}
 
-    def __init__(self, hass: HomeAssistant) -> None:
+
+class _FallbackStorageDashboard:
+    """In-memory Storage Dashboard fallback when HA's lovelace module is not installed (tests)."""
+
+    def __init__(self, hass: HomeAssistant, config: dict[str, Any]) -> None:
         self.hass = hass
-        self.config: dict[str, Any] = {
-            "url_path": DASHBOARD_URL_PATH,
-            "mode": "yaml",
-            "title": DASHBOARD_TITLE,
-            "icon": DASHBOARD_ICON,
-            "show_in_sidebar": True,
-            "require_admin": False,
-        }
+        self.config: dict[str, Any] = dict(config)
+        self._store: dict[str, Any] = hass.data.setdefault(
+            f"{DOMAIN}_fallback_dashboard_store", {}
+        )
 
     @property
     def url_path(self) -> str:
@@ -676,42 +683,48 @@ class StarPilotLovelaceDashboard:
 
     @property
     def mode(self) -> str:
-        return "yaml"
+        return "storage"
 
     async def async_get_info(self) -> dict[str, Any]:
-        cfg = await self.async_load(False)
-        return {
-            "mode": self.mode,
-            "resources": 0,
-            "views": len(cfg.get("views", [])),
-        }
+        cfg = self._store.get("config")
+        if cfg is None:
+            return {"mode": "auto-gen"}
+        return {"mode": self.mode, "views": len(cfg.get("views", []))}
 
     async def async_load(self, force: bool) -> dict[str, Any]:  # noqa: ARG002
-        return build_dashboard_config(self.hass)
+        cfg = self._store.get("config")
+        if cfg is None:
+            raise _ConfigNotFound
+        return cfg
 
     async def async_json(self, force: bool) -> Any:
-        cfg = await self.async_load(force)
-        try:
-            from homeassistant.helpers.json import cached_json_fragment
+        return await self.async_load(force)
 
-            return cached_json_fragment(cfg)
-        except ImportError:
-            return cfg
-
-    async def async_save(self, config: dict[str, Any]) -> None:  # noqa: ARG002
-        from homeassistant.exceptions import HomeAssistantError
-
-        raise HomeAssistantError(
-            "The built-in StarPilot dashboard is auto-generated from your devices. "
-            "To customize it, create your own dashboard from dashboards/starpilot_dashboard.yaml."
-        )
+    async def async_save(self, config: dict[str, Any]) -> None:
+        self._store["config"] = copy.deepcopy(config)
+        _fire_lovelace_updated(self.hass)
 
     async def async_delete(self) -> None:
-        from homeassistant.exceptions import HomeAssistantError
+        self._store.pop("config", None)
+        _fire_lovelace_updated(self.hass)
 
-        raise HomeAssistantError(
-            "Disable the sidebar dashboard in the StarPilot integration's Configure options."
+
+class _ConfigNotFound(Exception):
+    """Fallback exception matching homeassistant.components.lovelace.const.ConfigNotFound."""
+
+
+def _create_storage_dashboard(hass: HomeAssistant) -> tuple[Any, tuple[type[Exception], ...]]:
+    """Instantiate HA's native LovelaceStorage dashboard (editable & persisted in .storage)."""
+    try:
+        from homeassistant.components.lovelace.const import ConfigNotFound
+        from homeassistant.components.lovelace.dashboard import LovelaceStorage
+
+        return LovelaceStorage(hass, dict(DASHBOARD_ITEM_CONFIG)), (
+            ConfigNotFound,
+            _ConfigNotFound,
         )
+    except ImportError:
+        return _FallbackStorageDashboard(hass, DASHBOARD_ITEM_CONFIG), (_ConfigNotFound,)
 
 
 def _fire_themes_updated(hass: HomeAssistant) -> None:
@@ -795,8 +808,8 @@ def async_unregister_theme(hass: HomeAssistant) -> None:
             _fire_themes_updated(hass)
 
 
-def async_sync_frontend(hass: HomeAssistant) -> None:
-    """Register or remove the built-in StarPilot theme and auto-wired sidebar dashboard."""
+async def async_sync_frontend(hass: HomeAssistant) -> None:
+    """Register or remove the built-in StarPilot theme and editable Storage Dashboard."""
     coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
     if not coordinators:
         _async_remove_dashboard(hass)
@@ -820,14 +833,21 @@ def async_sync_frontend(hass: HomeAssistant) -> None:
 
     if wants_dashboard:
         try:
-            _async_register_dashboard(hass)
+            await _async_register_dashboard(hass, force_rebuild=False)
         except Exception as err:  # pragma: no cover - defensive
             _LOGGER.debug("Skipping built-in StarPilot dashboard registration: %s", err)
     else:
         _async_remove_dashboard(hass)
 
 
-def _async_register_dashboard(hass: HomeAssistant) -> None:
+async def async_rebuild_dashboard(hass: HomeAssistant) -> None:
+    """Explicitly regenerate the editable StarPilot Storage Dashboard from configured cars."""
+    await _async_register_dashboard(hass, force_rebuild=True)
+
+
+async def _async_register_dashboard(
+    hass: HomeAssistant, *, force_rebuild: bool
+) -> None:
     dashboards = _get_lovelace_dashboards(hass)
     if dashboards is None:
         return
@@ -837,25 +857,42 @@ def _async_register_dashboard(hass: HomeAssistant) -> None:
     except ImportError:
         return
 
-    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
-    was_registered = bool(state.get("panel_registered"))
-    dashboards[DASHBOARD_URL_PATH] = StarPilotLovelaceDashboard(hass)
+    existing = dashboards.get(DASHBOARD_URL_PATH)
+    if existing is not None and getattr(existing, "mode", None) == "storage":
+        storage_dash = existing
+        _, not_found_errors = _create_storage_dashboard(hass)
+    else:
+        storage_dash, not_found_errors = _create_storage_dashboard(hass)
+
+    # Seed ONLY on first creation (ConfigNotFound) or explicit rebuild — never overwrite user edits!
+    needs_seed = force_rebuild
+    if not needs_seed:
+        try:
+            await storage_dash.async_load(False)
+        except not_found_errors:
+            needs_seed = True
+
+    if needs_seed:
+        cfg = build_dashboard_config(hass)
+        await storage_dash.async_save(cfg)
+
+    dashboards[DASHBOARD_URL_PATH] = storage_dash
     frontend.async_register_built_in_panel(
         hass,
         "lovelace",
         sidebar_title=DASHBOARD_TITLE,
         sidebar_icon=DASHBOARD_ICON,
         frontend_url_path=DASHBOARD_URL_PATH,
-        config={"mode": "yaml"},
+        config={"mode": "storage"},
         require_admin=False,
         update=True,
     )
+    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
     state["panel_registered"] = True
-    if was_registered:
-        _fire_lovelace_updated(hass)
 
 
 def _async_remove_dashboard(hass: HomeAssistant) -> None:
+    """Remove the sidebar panel without deleting the user's saved dashboard customizations."""
     state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
     dashboards = _get_lovelace_dashboards(hass)
     if dashboards is not None:

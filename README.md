@@ -15,7 +15,7 @@ Connects directly to StarPilot's built-in **Galaxy** server—**no extra softwar
   - **Without comma power**: Clean offline handling (no noisy log spam), `RestoreSensor`/`RestoreEntity` persistence for both values and attributes so driving stats, last drive, storage, GPS pin, and version stay visible 24/7 while the car is off.
   - **With comma power**: Configurable **parked polling policy** (*Battery-safe heartbeat*, *Pause polling while parked* with slow 30-min 12V safety checks, or *Normal*), automatic **low-12V battery backoff protection**, Sentry Mode alerts/photos, and **cached parked snapshots** that only capture when you explicitly press the capture button or call `starpilot.capture_snapshot` (an open dashboard will never wake the camera).
 - **Safety-first boundary**: Never mutates driving behavior or vehicle control toggles. Read-only telemetry plus safe non-driving actions only (check/install finalized parked updates, push/clear navigation destinations, toggle Sentry Mode alerts, explicit parked camera snapshot, manual refresh).
-- **Zero-config built-in StarPilot Galaxy Dashboard & Theme**: Automatically adds a pre-wired **StarPilot** dashboard to your Home Assistant sidebar (with 1 tab per car using each car's real entities—no YAML copy-paste or entity renaming) and registers the official **StarPilot Galaxy** dark/light glassmorphic theme automatically.
+- **Zero-config editable StarPilot Galaxy Dashboard & Theme**: Automatically creates an editable **StarPilot** dashboard in your Home Assistant sidebar (pre-wired to each car's real entities—no YAML copy-paste or entity renaming) and registers the official **StarPilot Galaxy** dark/light theme. Any edits you make in the UI are saved in Home Assistant storage and **never overwritten** when you update StarPilot via HACS.
 - **Multi-device ready**: Add one config entry per car with isolated per-car HTTP sessions.
 
 ---
@@ -85,7 +85,7 @@ Open **Configure** on your StarPilot integration entry to customize:
 
 ## Built-In Dashboard, Theme & Automation Blueprints
 
-- **Built-in Sidebar Dashboard & Theme (Automatic)**: Enabled by default—open **StarPilot** in your Home Assistant sidebar right after setup! Uses the auto-registered **StarPilot Galaxy** theme (`#070712` / `#9d72ff` / `#4de8e8` / `#5ce8d9`) and dynamically wires every car's exact entities with zero manual YAML editing. Can be toggled off in **Configure**.
+- **Built-in Editable Sidebar Dashboard & Theme (Automatic)**: Enabled by default—open **StarPilot** in your Home Assistant sidebar right after setup! Uses the auto-registered **StarPilot Galaxy** theme (`#070712` / `#9d72ff` / `#4de8e8` / `#5ce8d9`) and saves as a native Home Assistant Storage Dashboard so you can edit cards freely and keep your customizations across HACS updates. Run **`starpilot.rebuild_dashboard`** anytime if you ever want to regenerate it from the latest default template or after adding another car, or hide it in **Configure**.
 - **Optional Editable YAML Copies**:
   - Sample Dashboard: [`dashboards/starpilot_dashboard.yaml`](dashboards/starpilot_dashboard.yaml)
   - Companion Theme: [`themes/starpilot_galaxy.yaml`](themes/starpilot_galaxy.yaml)

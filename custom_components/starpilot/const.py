@@ -90,6 +90,7 @@ SERVICE_CLEAR_DESTINATION: Final = "clear_destination"
 SERVICE_CHECK_UPDATES: Final = "check_updates"
 SERVICE_REFRESH: Final = "refresh"
 SERVICE_CAPTURE_SNAPSHOT: Final = "capture_snapshot"
+SERVICE_REBUILD_DASHBOARD: Final = "rebuild_dashboard"
 
 ATTR_DEVICE_ID: Final = "device_id"
 ATTR_NAME: Final = "name"
