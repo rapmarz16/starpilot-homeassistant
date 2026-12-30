@@ -401,13 +401,19 @@ def build_car_view(
                 tap_toggle=True,
             ),
             {
-                "type": "button",
+                "type": "tile",
+                "entity": "zone.home",
                 "name": "Navigate Home",
                 "icon": "mdi:home-map-marker",
-                "show_state": False,
-                "icon_height": "28px",
+                "color": "#4de8e8",
+                "hide_state": True,
                 "grid_options": {"columns": 6, "rows": 1},
                 "tap_action": {
+                    "action": "perform-action",
+                    "perform_action": f"{DOMAIN}.send_destination",
+                    "data": nav_home_data,
+                },
+                "icon_tap_action": {
                     "action": "perform-action",
                     "perform_action": f"{DOMAIN}.send_destination",
                     "data": nav_home_data,

@@ -162,11 +162,28 @@ async def async_resolve_destination_query(
         raise HomeAssistantError(f"Address lookup returned out-of-range coordinates for '{cleaned}'")
 
     display_name = str(top.get("display_name") or "").strip() or None
-    short_name = (
-        name_override
-        or str(top.get("name") or "").strip()
-        or (display_name.split(",")[0].strip() if display_name else cleaned)
-    )
+    raw_name = str(top.get("name") or "").strip()
+    addr = top.get("address") if isinstance(top.get("address"), dict) else {}
+    house = str(addr.get("house_number") or "").strip()
+    road = str(addr.get("road") or "").strip()
+
+    if name_override:
+        short_name = name_override
+    elif raw_name and raw_name != house:
+        short_name = raw_name
+    elif house and road:
+        short_name = f"{house} {road}"
+    elif road:
+        short_name = road
+    elif display_name:
+        parts = [p.strip() for p in display_name.split(",") if p.strip()]
+        if len(parts) >= 2 and parts[0].isdigit():
+            short_name = f"{parts[0]} {parts[1]}"
+        else:
+            short_name = parts[0] if parts else cleaned
+    else:
+        short_name = cleaned
+
     return ResolvedDestination(
         name=short_name,
         latitude=lat,

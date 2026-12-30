@@ -323,6 +323,40 @@ async def test_send_destination_text_entity_resolves_coords_zone_query_and_clear
         address="CN Tower, 290 Bremner Blvd, Toronto, ON",
     )
 
+    # Street-address Nominatim result combines house_number + road instead of just "123"
+    class _FakeStreetResp:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self, content_type=None):
+            return [
+                {
+                    "name": "",
+                    "display_name": "123, Maple Avenue, Springfield",
+                    "address": {"house_number": "123", "road": "Maple Avenue"},
+                    "lat": "39.7817",
+                    "lon": "-89.6501",
+                }
+            ]
+
+    class _FakeStreetSession:
+        def get(self, url, params=None, headers=None, allow_redirects=False):
+            return _FakeStreetResp()
+
+    hass._client_session = _FakeStreetSession()
+    await txt.async_set_value("123 maple ave")
+    coord.client.async_set_navigation_destination.assert_awaited_with(
+        name="123 Maple Avenue",
+        latitude=39.7817,
+        longitude=-89.6501,
+        address="123, Maple Avenue, Springfield",
+    )
+
     # Clearing text clears navigation destination
     await txt.async_set_value("   ")
     coord.client.async_clear_navigation_destination.assert_awaited_once()
