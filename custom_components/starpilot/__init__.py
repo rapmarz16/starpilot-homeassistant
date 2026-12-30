@@ -6,7 +6,7 @@ import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import StarPilotGalaxyClient
 from .config_flow import build_endpoints_from_data
@@ -17,11 +17,24 @@ from .services import async_register_services, async_unregister_services
 type StarPilotConfigEntry = ConfigEntry[StarPilotDataUpdateCoordinator]
 
 
+def create_isolated_session(hass: HomeAssistant) -> aiohttp.ClientSession:
+    """Create a cookie-free ClientSession sharing HA's connector without triggering close warnings."""
+    shared = async_get_clientsession(hass)
+    connector = getattr(shared, "connector", None)
+    if connector is not None:
+        return aiohttp.ClientSession(
+            connector=connector,
+            connector_owner=False,
+            cookie_jar=aiohttp.DummyCookieJar(),
+        )
+    return aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -> bool:
     """Set up StarPilot from a config entry with an isolated cookie-free HTTP session."""
     endpoints = build_endpoints_from_data(entry.data)
     # Per-entry session with DummyCookieJar prevents multi-car Firestar Link cookie collisions.
-    session = async_create_clientsession(hass, cookie_jar=aiohttp.DummyCookieJar())
+    session = create_isolated_session(hass)
     client = StarPilotGalaxyClient(
         session=session,
         endpoints=endpoints,

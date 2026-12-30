@@ -17,7 +17,7 @@ from homeassistant.config_entries import (
     OptionsFlowWithReload,
 )
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -179,9 +179,16 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, Any]:
         """Validate endpoints using an isolated DummyCookieJar session that is always closed."""
         endpoints = build_endpoints_from_data(data)
-        session = async_create_clientsession(
-            self.hass, cookie_jar=aiohttp.DummyCookieJar()
-        )
+        shared = async_get_clientsession(self.hass)
+        connector = getattr(shared, "connector", None)
+        if connector is not None:
+            session = aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                cookie_jar=aiohttp.DummyCookieJar(),
+            )
+        else:
+            session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         try:
             client = StarPilotGalaxyClient(
                 session,
@@ -192,8 +199,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                 validate_fallback=validate_fallback
             )
         finally:
-            if session is not None and hasattr(session, "close"):
-                await session.close()
+            await session.close()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
