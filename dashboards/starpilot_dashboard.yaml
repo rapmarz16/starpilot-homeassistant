@@ -117,6 +117,14 @@ views:
               name: Destination
               color: "#4de8e8"
 
+          - type: entities
+            show_header_toggle: false
+            grid_options:
+              columns: 12
+            entities:
+              - entity: text.starpilot_send_destination
+                name: Navigate To (Address / Place)
+
           - type: tile
             entity: button.starpilot_refresh_now
             name: Refresh Now

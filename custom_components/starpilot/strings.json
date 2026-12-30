@@ -159,6 +159,9 @@
       "sentry_motion_alerts": { "name": "Sentry motion alerts" },
       "sentry_battery_alerts": { "name": "Sentry battery alerts" }
     },
+    "text": {
+      "send_destination": { "name": "Send destination" }
+    },
     "update": {
       "starpilot_software": { "name": "StarPilot software" },
       "agnos_os": { "name": "AGNOS OS" }

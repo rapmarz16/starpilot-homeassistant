@@ -56,6 +56,7 @@ def _install_ha_shims() -> None:
     img_mod = _make_mod("homeassistant.components.image")
     sen_mod = _make_mod("homeassistant.components.sensor")
     sw_mod = _make_mod("homeassistant.components.switch")
+    txt_mod = _make_mod("homeassistant.components.text")
     upd_mod = _make_mod("homeassistant.components.update")
 
     class HomeAssistantError(Exception):
@@ -599,6 +600,16 @@ def _install_ha_shims() -> None:
 
     sw_mod.SwitchEntity = SwitchEntity
     sw_mod.SwitchEntityDescription = _BaseDesc
+
+    class TextMode(StrEnum):
+        TEXT = "text"
+        PASSWORD = "password"
+
+    class TextEntity:
+        hass: Any = None
+
+    txt_mod.TextEntity = TextEntity
+    txt_mod.TextMode = TextMode
 
     class UpdateEntityFeature(IntFlag):
         INSTALL = 1

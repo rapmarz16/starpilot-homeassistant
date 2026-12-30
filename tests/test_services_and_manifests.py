@@ -107,7 +107,7 @@ async def test_services_require_device_id_when_multiple_cars_configured() -> Non
         name="Home", latitude=43.6532, longitude=-79.3832, address=None
     )
 
-    with pytest.raises(ServiceValidationError, match="zone or name"):
+    with pytest.raises(ServiceValidationError, match="zone, a search query, or name"):
         await hass.services.async_call(
             DOMAIN, SERVICE_SEND_DESTINATION, {"device_id": "dev_1"}
         )

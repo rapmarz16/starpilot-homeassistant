@@ -30,6 +30,7 @@ from custom_components.starpilot.switch import (
     SWITCH_DESCRIPTIONS,
     StarPilotSentryAlertSwitch,
 )
+from custom_components.starpilot.text import StarPilotSendDestinationText
 from custom_components.starpilot.update import (
     StarPilotAgnosUpdateEntity,
     StarPilotSoftwareUpdateEntity,
@@ -76,6 +77,7 @@ def _fake_coordinator(data: StarPilotData, *, voltage_fresh: bool = True) -> Sim
     client = SimpleNamespace(
         endpoints=[GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
         async_software_action=AsyncMock(return_value={}),
+        async_set_navigation_destination=AsyncMock(return_value={}),
         async_clear_navigation_destination=AsyncMock(return_value={}),
         async_set_sentry_alert=AsyncMock(
             return_value={"alerts": {"motion": False, "battery": False}}
@@ -256,3 +258,71 @@ async def test_sentry_image_missing_timestamp_stable_and_switches() -> None:
     switches = {d.key: StarPilotSentryAlertSwitch(coord, d) for d in SWITCH_DESCRIPTIONS}  # type: ignore[arg-type]
     await switches["sentry_motion_alerts"].async_turn_off()
     coord.client.async_set_sentry_alert.assert_awaited_once_with("motion", False)
+
+
+async def test_send_destination_text_entity_resolves_coords_zone_query_and_clear() -> None:
+    """Send destination text entity supports coordinates, zones, geocoded queries, and clearing."""
+    hass = HomeAssistant()
+    hass.states.async_set(
+        "zone.work",
+        "zoning",
+        {"friendly_name": "Work", "latitude": 43.65, "longitude": -79.38},
+    )
+    coord = _fake_coordinator(_populated_data(online=True, vehicle_state=STATE_PARKED))
+    txt = StarPilotSendDestinationText(coord)  # type: ignore[arg-type]
+    txt.hass = hass
+
+    assert txt.native_value == "Office"
+
+    # Direct HA zone input
+    await txt.async_set_value("zone.work")
+    coord.client.async_set_navigation_destination.assert_awaited_with(
+        name="Work", latitude=43.65, longitude=-79.38, address=None
+    )
+
+    # Direct "lat, lon" input
+    await txt.async_set_value("37.7749, -122.4194")
+    coord.client.async_set_navigation_destination.assert_awaited_with(
+        name="37.77490, -122.41940", latitude=37.7749, longitude=-122.4194, address=None
+    )
+
+    # Free-text Nominatim lookup with local proximity bias
+    class _FakeResp:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self, content_type=None):
+            return [
+                {
+                    "name": "CN Tower",
+                    "display_name": "CN Tower, 290 Bremner Blvd, Toronto, ON",
+                    "lat": "43.6426",
+                    "lon": "-79.3871",
+                }
+            ]
+
+    seen_params = {}
+
+    class _FakeSession:
+        def get(self, url, params=None, headers=None, allow_redirects=False):
+            seen_params.update(params or {})
+            return _FakeResp()
+
+    hass._client_session = _FakeSession()
+    await txt.async_set_value("CN Tower")
+    assert "viewbox" in seen_params
+    coord.client.async_set_navigation_destination.assert_awaited_with(
+        name="CN Tower",
+        latitude=43.6426,
+        longitude=-79.3871,
+        address="CN Tower, 290 Bremner Blvd, Toronto, ON",
+    )
+
+    # Clearing text clears navigation destination
+    await txt.async_set_value("   ")
+    coord.client.async_clear_navigation_destination.assert_awaited_once()

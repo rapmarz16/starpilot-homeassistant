@@ -54,6 +54,7 @@ def _setup_mock_car(
         (f"update.{prefix}_starpilot_software", "update_software", None),
         (f"button.{prefix}_check_updates", "button_check_updates", None),
         (f"device_tracker.{prefix}_location", "location", None),
+        (f"text.{prefix}_send_destination", "text_send_destination", None),
         (f"camera.{prefix}_wide_snapshot", "camera_wide_snapshot", None),
         (f"sensor.{prefix}_hotspot_temp", "sensor_hotspot_temp", "integration"),
     ]
@@ -152,6 +153,7 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     assert "Navigate Home" in serialized
     assert "starpilot.send_destination" in serialized
     assert "zone.home" in serialized
+    assert "text.my_sedan_send_destination" in serialized
     # Empty photo cards are conditionally hidden until a snapshot/event exists
     sentry_cards = cfg["views"][0]["sections"][-1]["cards"]
     assert all(c["type"] != "picture-entity" for c in sentry_cards)

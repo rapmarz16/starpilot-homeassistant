@@ -42,8 +42,9 @@ Connects directly to StarPilot's built-in **Galaxy** server—**no extra softwar
 ### GPS & Navigation Automations (`/api/navigation/status`, `/api/navigation/action`)
 - `device_tracker.<car>_location` *(live GPS over Firestar Link/LAN/Tailscale, persists parked pin while offline)*
 - `sensor.<car>_navigation_status`, `sensor.<car>_navigation_destination`
+- `text.<car>_send_destination` *(inline address/place search box right on the dashboard — geocodes near your car/home via OpenStreetMap Nominatim, accepts HA zones like `zone.work`, or `lat, lon`, and clears when emptied)*
 - `button.<car>_clear_navigation_destination`
-- Services: `starpilot.send_destination` *(accepts any Home Assistant `zone` such as `zone.home` or explicit lat/lon)*, `starpilot.clear_destination`, `starpilot.check_updates`, `starpilot.refresh`, `starpilot.capture_snapshot`, `starpilot.rebuild_dashboard`
+- Services: `starpilot.send_destination` *(accepts any Home Assistant `zone`, an address/place `query`, or explicit lat/lon)*, `starpilot.clear_destination`, `starpilot.check_updates`, `starpilot.refresh`, `starpilot.capture_snapshot`, `starpilot.rebuild_dashboard`
 
 ### Sentry Mode & Explicit Parked Cameras (`/api/sentry/*`, `/api/cameras/snapshot`)
 - `sensor.<car>_sentry_events`, `sensor.<car>_latest_sentry_event`

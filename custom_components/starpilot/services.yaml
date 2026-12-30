@@ -1,6 +1,6 @@
 send_destination:
   name: Send navigation destination
-  description: Push a destination to StarPilot navigation using either a Home Assistant zone (such as zone.home) or explicit coordinates.
+  description: Push a destination to StarPilot navigation using a Home Assistant zone, an address/place search query, or explicit coordinates.
   fields:
     device_id:
       name: StarPilot device
@@ -17,9 +17,16 @@ send_destination:
       selector:
         entity:
           domain: zone
+    query:
+      name: Address or place search
+      description: Street address or place name looked up via OpenStreetMap near your car/home (e.g. "Costco" or "123 Main St, Toronto").
+      required: false
+      example: "Toronto Pearson Airport"
+      selector:
+        text:
     name:
       name: Destination name
-      description: Display name for the destination (required if no zone is selected).
+      description: Display name for the destination (optional when using zone or query).
       required: false
       example: "Work"
       selector:

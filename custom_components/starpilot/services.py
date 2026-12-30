@@ -16,6 +16,7 @@ from .const import (
     ATTR_LATITUDE,
     ATTR_LONGITUDE,
     ATTR_NAME,
+    ATTR_QUERY,
     ATTR_ZONE,
     CAMERAS,
     DOMAIN,
@@ -28,11 +29,16 @@ from .const import (
 )
 from .coordinator import StarPilotDataUpdateCoordinator
 from .frontend import async_rebuild_dashboard
+from .geocoding import (
+    async_resolve_destination_query,
+    resolve_zone_destination,
+)
 
 SEND_DESTINATION_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_DEVICE_ID): cv.string,
         vol.Optional(ATTR_ZONE): cv.string,
+        vol.Optional(ATTR_QUERY): cv.string,
         vol.Optional(ATTR_NAME): cv.string,
         vol.Optional(ATTR_LATITUDE): vol.All(
             vol.Coerce(float), vol.Range(min=-90.0, max=90.0)
@@ -98,29 +104,37 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def handle_send_destination(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
         zone_id = call.data.get(ATTR_ZONE)
+        query = call.data.get(ATTR_QUERY)
         name = call.data.get(ATTR_NAME)
         latitude = call.data.get(ATTR_LATITUDE)
         longitude = call.data.get(ATTR_LONGITUDE)
         address = call.data.get(ATTR_ADDRESS)
 
         if zone_id:
-            states = getattr(hass, "states", None)
-            zone_state = states.get(zone_id) if states is not None else None
-            if zone_state is None:
-                raise ServiceValidationError(f"Zone '{zone_id}' not found")
-            z_lat = zone_state.attributes.get("latitude")
-            z_lon = zone_state.attributes.get("longitude")
-            if not isinstance(z_lat, (int, float)) or not isinstance(z_lon, (int, float)):
-                raise ServiceValidationError(
-                    f"Zone '{zone_id}' does not have valid latitude/longitude coordinates"
+            try:
+                resolved = resolve_zone_destination(
+                    hass, zone_id, name_override=name
                 )
-            latitude = float(z_lat)
-            longitude = float(z_lon)
-            if not name:
-                name = str(zone_state.attributes.get("friendly_name") or zone_id)
+            except HomeAssistantError as err:
+                raise ServiceValidationError(str(err)) from err
+            name = resolved.name
+            latitude = resolved.latitude
+            longitude = resolved.longitude
+        elif query:
+            resolved = await async_resolve_destination_query(
+                hass,
+                query,
+                coordinator=coordinators[0],
+                name_override=name,
+            )
+            name = resolved.name
+            latitude = resolved.latitude
+            longitude = resolved.longitude
+            if not address:
+                address = resolved.address
         elif not name or latitude is None or longitude is None:
             raise ServiceValidationError(
-                "Specify either a Home Assistant zone or name, latitude, and longitude"
+                "Specify a zone, a search query, or name, latitude, and longitude"
             )
 
         for coordinator in coordinators:

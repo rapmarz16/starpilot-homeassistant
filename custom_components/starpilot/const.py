@@ -99,6 +99,7 @@ ATTR_LONGITUDE: Final = "longitude"
 ATTR_ADDRESS: Final = "address"
 ATTR_CAMERA: Final = "camera"
 ATTR_ZONE: Final = "zone"
+ATTR_QUERY: Final = "query"
 
 # Platforms
 PLATFORMS: Final[tuple[str, ...]] = (
@@ -109,5 +110,6 @@ PLATFORMS: Final[tuple[str, ...]] = (
     "image",
     "sensor",
     "switch",
+    "text",
     "update",
 )

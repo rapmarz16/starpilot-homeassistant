@@ -380,6 +380,19 @@ def build_car_view(
                 dest_id,
                 _tile(dest_id, "Destination", "#4de8e8", 12),
             ),
+            {
+                "type": "entities",
+                "show_header_toggle": False,
+                "grid_options": {"columns": 12},
+                "entities": [
+                    {
+                        "entity": e["text_send_destination"],
+                        "name": "Navigate To (Address / Place)",
+                    }
+                ],
+            }
+            if "text_send_destination" in e
+            else None,
             _tile(
                 e.get("button_refresh"),
                 "Refresh Now",
