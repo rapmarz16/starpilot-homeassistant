@@ -111,7 +111,7 @@ async def test_real_ha_setup_entities_services_diagnostics_and_unload(
     entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
     assert len(entries) >= 50
 
-    # Verify all 6 services registered
+    # Verify all 6 services registered and device_id resolution works without deprecation warnings
     for svc in (
         SERVICE_SEND_DESTINATION,
         SERVICE_CLEAR_DESTINATION,
@@ -121,6 +121,14 @@ async def test_real_ha_setup_entities_services_diagnostics_and_unload(
         SERVICE_REBUILD_DASHBOARD,
     ):
         assert hass.services.has_service(DOMAIN, svc)
+
+    with _patch_client():
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_REFRESH,
+            {"device_id": devices[0].id},
+            blocking=True,
+        )
 
     # Verify diagnostics redacts sensitive fields
     diag = await async_get_config_entry_diagnostics(hass, entry)

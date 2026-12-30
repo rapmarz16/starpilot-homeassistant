@@ -224,3 +224,132 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     # Built-in theme stays available for users' custom dashboards
     assert THEME_NAME in hass.data["frontend_themes"]
     assert STARPILOT_GALAXY_THEME["accent-color"] == "#4de8e8"
+
+
+async def test_dashboard_layout_symmetry_and_yaml_parity() -> None:
+    """Generated dashboard and YAML template share balanced 3-column rows and uniform card heights."""
+    from pathlib import Path
+
+    import yaml
+
+    from custom_components.starpilot.frontend import build_car_view
+
+    hass = HomeAssistant()
+    entry = ConfigEntry(
+        entry_id="sym_1",
+        unique_id="starpilot_Sym1111111111111",
+        title="StarPilot",
+        options={CONF_SHOW_SIDEBAR_DASHBOARD: True},
+    )
+    hass.config_entries.add(entry)
+    coord = SimpleNamespace(
+        entry=entry,
+        data=StarPilotData(online=True, device_name="StarPilot"),
+    )
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+
+    ent_reg = er.async_get(hass)
+    full_entities = [
+        ("binary_sensor.starpilot_online", "binary_online"),
+        ("binary_sensor.starpilot_update_available", "binary_update_available"),
+        ("binary_sensor.starpilot_low_voltage_battery_protection", "binary_low_voltage_backoff"),
+        ("binary_sensor.starpilot_parked_polling_paused", "binary_parked_polling_paused"),
+        (
+            "binary_sensor.starpilot_cached_parked_snapshot_available",
+            "binary_parked_snapshot_available",
+        ),
+        ("sensor.starpilot_vehicle_state", "sensor_vehicle_state"),
+        ("sensor.starpilot_active_connection", "sensor_active_connection"),
+        ("sensor.starpilot_active_driving_model", "sensor_active_model"),
+        ("sensor.starpilot_navigation_status", "sensor_navigation_status"),
+        ("sensor.starpilot_navigation_destination", "sensor_navigation_destination"),
+        ("sensor.starpilot_last_drive_engagement", "sensor_last_drive_engaged_percent"),
+        ("sensor.starpilot_last_drive_always_on_lateral", "sensor_last_drive_aol_percent"),
+        ("sensor.starpilot_last_drive_distance", "sensor_last_drive_distance"),
+        ("sensor.starpilot_last_drive_duration", "sensor_last_drive_duration"),
+        ("sensor.starpilot_last_drive_distracted_moments", "sensor_last_drive_distracted"),
+        ("sensor.starpilot_last_drive_unresponsive_moments", "sensor_last_drive_unresponsive"),
+        ("sensor.starpilot_last_drive_model", "sensor_last_drive_model"),
+        ("sensor.starpilot_weekly_distance", "sensor_week_distance"),
+        ("sensor.starpilot_weekly_drive_time", "sensor_week_duration"),
+        ("sensor.starpilot_weekly_engagement", "sensor_week_engaged_percent"),
+        ("sensor.starpilot_weekly_always_on_lateral", "sensor_week_aol_percent"),
+        ("sensor.starpilot_weekly_drives", "sensor_week_drives"),
+        ("sensor.starpilot_total_distance", "sensor_total_distance"),
+        ("sensor.starpilot_total_drive_time", "sensor_total_duration"),
+        ("sensor.starpilot_all_time_engagement", "sensor_total_engaged_percent"),
+        ("sensor.starpilot_all_time_always_on_lateral", "sensor_total_aol_percent"),
+        ("sensor.starpilot_total_drives", "sensor_total_drives"),
+        ("sensor.starpilot_car_battery_voltage", "sensor_battery_voltage"),
+        ("sensor.starpilot_internal_storage_used", "sensor_storage_used_percent"),
+        ("sensor.starpilot_cpu_temperature", "sensor_cpu_temp"),
+        ("sensor.starpilot_gpu_temperature", "sensor_gpu_temp"),
+        ("sensor.starpilot_cpu_usage", "sensor_cpu_percent"),
+        ("sensor.starpilot_memory_usage", "sensor_memory_percent"),
+        ("sensor.starpilot_crash_reports", "sensor_crash_report_count"),
+        ("sensor.starpilot_updater_status", "sensor_updater_status"),
+        ("sensor.starpilot_software_branch", "sensor_software_branch"),
+        ("sensor.starpilot_sentry_events", "sensor_sentry_event_count"),
+        ("sensor.starpilot_latest_sentry_event", "sensor_latest_sentry_event"),
+        ("update.starpilot_starpilot_software", "update_software"),
+        ("update.starpilot_agnos_os", "update_agnos"),
+        ("button.starpilot_refresh_now", "button_refresh"),
+        ("button.starpilot_clear_navigation_destination", "button_clear_destination"),
+        ("button.starpilot_check_for_updates", "button_check_updates"),
+        ("button.starpilot_check_and_update", "button_check_and_update"),
+        ("button.starpilot_capture_parked_wide_snapshot", "button_capture_wide_snapshot"),
+        ("switch.starpilot_sentry_motion_alerts", "switch_sentry_motion_alerts"),
+        ("switch.starpilot_sentry_battery_alerts", "switch_sentry_battery_alerts"),
+        ("text.starpilot_send_destination", "text_send_destination"),
+        ("device_tracker.starpilot_location", "location"),
+        ("image.starpilot_latest_sentry_photo", "latest_sentry_photo"),
+        ("camera.starpilot_wide_road_camera_cached_parked_snapshot", "camera_wide_snapshot"),
+    ]
+    for entity_id, suffix in full_entities:
+        ent_reg.register(entity_id, f"{entry.unique_id}_{suffix}", entry.entry_id)
+
+    generated_view = build_car_view(hass, coord, path="starpilot")
+    yaml_path = Path(__file__).resolve().parent.parent / "dashboards" / "starpilot_dashboard.yaml"
+    yaml_view = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["views"][0]
+
+    expected_spans = [3, 1, 1, 1, 1, 1, 1, 2, 1]
+    expected_headings = [
+        "Last Drive Insights",
+        "Vehicle & Navigation",
+        "Hardware & 12V Battery",
+        "This Week",
+        "All-Time Totals",
+        "Software & Updates",
+        "24h Battery Voltage",
+        "Sentry Mode & Parked Camera",
+    ]
+
+    for view in (generated_view, yaml_view):
+        sections = view["sections"]
+        assert [s.get("column_span", 1) for s in sections] == expected_spans
+        assert [s["cards"][0]["heading"] for s in sections[1:]] == expected_headings
+        # Every content section uses consistent title headings (no mixed subtitle splits)
+        for sec in sections[1:]:
+            assert sec["cards"][0]["type"] == "heading"
+            assert sec["cards"][0]["heading_style"] == "title"
+            for card in sec["cards"][1:]:
+                if card["type"] == "tile":
+                    assert card["grid_options"]["rows"] == 1
+                elif card["type"] == "gauge":
+                    assert card["grid_options"] == {"columns": 6, "rows": 3}
+                elif card["type"] == "map":
+                    assert card["grid_options"] == {"columns": 12, "rows": 3}
+                elif card["type"] == "history-graph":
+                    assert card["grid_options"] == {"columns": "full", "rows": 3}
+
+        # Navigate Home is a horizontal 1-row tile aligned with Refresh Now
+        nav_cards = sections[2]["cards"]
+        nav_home = next(c for c in nav_cards if c.get("name") == "Navigate Home")
+        assert nav_home["type"] == "tile"
+        assert nav_home["vertical"] is False
+        assert nav_home["grid_options"] == {"columns": 6, "rows": 1}
+
+        # Row 2 sections (This Week, All-Time Totals, Software & Updates) all have 3 tile rows
+        for sec in sections[4:7]:
+            tile_cols = sum(c["grid_options"]["columns"] for c in sec["cards"][1:])
+            assert tile_cols == 36  # 3 full 12-col rows each -> identical height!

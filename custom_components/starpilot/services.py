@@ -106,11 +106,15 @@ def _resolve_coordinators(
     if device is None:
         raise ServiceValidationError(f"Unknown StarPilot device_id: {device_id}")
 
-    matched = [
-        coordinators[entry_id]
-        for entry_id in device.config_entries
-        if entry_id in coordinators
-    ]
+    entry_id = getattr(device, "config_entry_id", None)
+    if entry_id is not None:
+        matched = [coordinators[entry_id]] if entry_id in coordinators else []
+    else:
+        matched = [
+            coordinators[eid]
+            for eid in getattr(device, "config_entries", ())
+            if eid in coordinators
+        ]
     if not matched:
         raise ServiceValidationError(
             f"Device {device_id} is not associated with an active StarPilot entry"

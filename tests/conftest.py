@@ -406,6 +406,7 @@ def _install_ha_shims() -> None:
     @dataclass
     class _DeviceEntry:
         id: str
+        config_entry_id: str
         config_entries: set[str]
         identifiers: set[tuple[str, str]] = field(default_factory=set)
 
@@ -421,7 +422,7 @@ def _install_ha_shims() -> None:
             identifiers: set[tuple[str, str]] | None = None,
         ) -> None:
             self._devices[device_id] = _DeviceEntry(
-                device_id, {entry_id}, set(identifiers or set())
+                device_id, entry_id, {entry_id}, set(identifiers or set())
             )
 
         def async_get(self, device_id: str) -> _DeviceEntry | None:

@@ -262,7 +262,7 @@ def _tile(
         "entity": entity_id,
         "name": name,
         "color": color,
-        "grid_options": {"columns": columns},
+        "grid_options": {"columns": columns, "rows": 1},
     }
     if tap_toggle:
         card["tap_action"] = {"action": "toggle"}
@@ -277,6 +277,7 @@ def _gauge(
     max_val: float,
     segments: list[dict[str, Any]],
     columns: int = 6,
+    rows: int = 3,
 ) -> dict[str, Any] | None:
     if not entity_id:
         return None
@@ -288,8 +289,36 @@ def _gauge(
         "max": max_val,
         "needle": True,
         "segments": segments,
-        "grid_options": {"columns": columns},
+        "grid_options": {"columns": columns, "rows": rows},
     }
+
+
+def _section(
+    heading: str,
+    icon: str,
+    body_cards: list[dict[str, Any] | None],
+    *,
+    column_span: int = 1,
+) -> dict[str, Any] | None:
+    """Build a grid section with a title heading only when it contains at least one card."""
+    items = _compact(body_cards)
+    if not items:
+        return None
+    section: dict[str, Any] = {
+        "type": "grid",
+        "cards": [
+            {
+                "type": "heading",
+                "heading": heading,
+                "heading_style": "title",
+                "icon": icon,
+            },
+            *items,
+        ],
+    }
+    if column_span != 1:
+        section["column_span"] = column_span
+    return section
 
 
 def _compact(items: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
@@ -406,19 +435,52 @@ def build_car_view(
         ],
     }
 
-    # Section 1: Vehicle & Navigation (balanced height to match Col 2 & Col 3)
+    # Row 1 (Left): Last Drive Insights — twin arc gauges + 3 tile rows (mirrors Hardware on right)
+    sec_last_drive = _section(
+        "Last Drive Insights",
+        "mdi:steering",
+        [
+            _gauge(
+                e.get("sensor_last_drive_engaged_percent"),
+                "Engagement",
+                min_val=0,
+                max_val=100,
+                segments=[
+                    {"from": 0, "color": "#ff577b"},
+                    {"from": 40, "color": "#ffc878"},
+                    {"from": 70, "color": "#9d72ff"},
+                    {"from": 85, "color": "#5ce8d9"},
+                ],
+            ),
+            _gauge(
+                e.get("sensor_last_drive_aol_percent"),
+                "Always-On Lateral",
+                min_val=0,
+                max_val=100,
+                segments=[
+                    {"from": 0, "color": "#ff577b"},
+                    {"from": 40, "color": "#ffc878"},
+                    {"from": 70, "color": "#9d72ff"},
+                    {"from": 85, "color": "#4de8e8"},
+                ],
+            ),
+            _tile(e.get("sensor_last_drive_distance"), "Distance", "#9d72ff"),
+            _tile(e.get("sensor_last_drive_duration"), "Duration", "#4de8e8"),
+            _tile(e.get("sensor_last_drive_distracted"), "Distracted", "#ffc878"),
+            _tile(e.get("sensor_last_drive_unresponsive"), "Unresponsive", "#ff577b"),
+            _tile(e.get("sensor_last_drive_model"), "Last Drive Model", "#9d72ff", 12),
+        ],
+    )
+
+    # Row 1 (Center): Vehicle & Navigation — live status, quick controls & compact 3-row map
     dest_id = e.get("sensor_navigation_destination")
     nav_home_data: dict[str, Any] = {"zone": "zone.home"}
     if device_id := _resolve_car_device_id(hass, coordinator):
         nav_home_data["device_id"] = device_id
-    sec_vehicle_cards = _compact(
+    sec_vehicle = _section(
+        "Vehicle & Navigation",
+        "mdi:car-connected",
         [
-            {
-                "type": "heading",
-                "heading": "Vehicle & Navigation",
-                "heading_style": "title",
-                "icon": "mdi:car-connected",
-            },
             _tile(e.get("binary_online"), "Connection", "#5ce8d9"),
             _tile(e.get("sensor_vehicle_state"), "Vehicle State", "#9d72ff"),
             _tile(e.get("sensor_active_model"), "Driving Model", "#9d72ff"),
@@ -453,6 +515,7 @@ def build_car_view(
                 "name": "Navigate Home",
                 "icon": "mdi:home-map-marker",
                 "color": "#4de8e8",
+                "vertical": False,
                 "hide_state": True,
                 "grid_options": {"columns": 6, "rows": 1},
                 "tap_action": {
@@ -480,121 +543,19 @@ def build_car_view(
                 "type": "map",
                 "default_zoom": 14,
                 "dark_mode": True,
-                "aspect_ratio": "16:9",
-                "grid_options": {"columns": 12},
+                "grid_options": {"columns": 12, "rows": 3},
                 "entities": [{"entity": e["location"]}],
             }
             if "location" in e
             else None,
-        ]
+        ],
     )
 
-    # Section 2: Last Drive Insights
-    sec_last_drive_cards = _compact(
+    # Row 1 (Right): Hardware Health & 12V Battery — twin arc gauges + 4 tile rows
+    sec_hardware = _section(
+        "Hardware & 12V Battery",
+        "mdi:chip",
         [
-            {
-                "type": "heading",
-                "heading": "Last Drive Insights",
-                "heading_style": "title",
-                "icon": "mdi:steering",
-            },
-            _gauge(
-                e.get("sensor_last_drive_engaged_percent"),
-                "Engagement",
-                min_val=0,
-                max_val=100,
-                segments=[
-                    {"from": 0, "color": "#ff577b"},
-                    {"from": 40, "color": "#ffc878"},
-                    {"from": 70, "color": "#9d72ff"},
-                    {"from": 85, "color": "#5ce8d9"},
-                ],
-            ),
-            _gauge(
-                e.get("sensor_last_drive_aol_percent"),
-                "Always-On Lateral",
-                min_val=0,
-                max_val=100,
-                segments=[
-                    {"from": 0, "color": "#ff577b"},
-                    {"from": 40, "color": "#ffc878"},
-                    {"from": 70, "color": "#9d72ff"},
-                    {"from": 85, "color": "#4de8e8"},
-                ],
-            ),
-            _tile(e.get("sensor_last_drive_distance"), "Distance", "#9d72ff"),
-            _tile(e.get("sensor_last_drive_duration"), "Duration", "#4de8e8"),
-            _tile(e.get("sensor_last_drive_distracted"), "Distracted", "#ffc878"),
-            _tile(e.get("sensor_last_drive_unresponsive"), "Unresponsive", "#ff577b"),
-            _tile(e.get("sensor_last_drive_model"), "Last Drive Model", "#9d72ff", 12),
-        ]
-    )
-
-    # Section 3: Weekly & All-Time Driving Habits
-    sec_habits_cards = _compact(
-        [
-            {
-                "type": "heading",
-                "heading": "This Week",
-                "heading_style": "title",
-                "icon": "mdi:calendar-week",
-            },
-            _tile(e.get("sensor_week_distance"), "Weekly Distance", "#4de8e8"),
-            _tile(e.get("sensor_week_duration"), "Weekly Time", "#4de8e8"),
-            _tile(e.get("sensor_week_engaged_percent"), "Weekly Engaged", "#5ce8d9"),
-            _tile(e.get("sensor_week_aol_percent"), "Weekly AOL", "#5ce8d9"),
-            _tile(e.get("sensor_week_drives"), "Weekly Drives", "#9d72ff", 12),
-            {
-                "type": "heading",
-                "heading": "All-Time Totals",
-                "heading_style": "subtitle",
-                "icon": "mdi:trophy-outline",
-            },
-            _tile(e.get("sensor_total_distance"), "Total Distance", "#9d72ff"),
-            _tile(e.get("sensor_total_duration"), "Total Time", "#9d72ff"),
-            _tile(e.get("sensor_total_engaged_percent"), "All-Time Engaged", "#5ce8d9"),
-            _tile(e.get("sensor_total_aol_percent"), "All-Time AOL", "#4de8e8"),
-            _tile(e.get("sensor_total_drives"), "Total Drives", "#9d72ff", 12),
-        ]
-    )
-
-    # Section 4: Software & Updates
-    sec_software_cards = _compact(
-        [
-            {
-                "type": "heading",
-                "heading": "Software & Updates",
-                "heading_style": "title",
-                "icon": "mdi:rocket-launch-outline",
-            },
-            _tile(e.get("update_software"), "StarPilot Software", "#9d72ff", 12),
-            _tile(e.get("sensor_updater_status"), "Updater Status", "#4de8e8"),
-            _tile(e.get("sensor_software_branch"), "Branch", "#9d72ff"),
-            _tile(e.get("update_agnos"), "AGNOS OS", "#5ce8d9", 12),
-            _tile(
-                e.get("button_check_updates"),
-                "Check Updates",
-                "#4de8e8",
-                tap_toggle=True,
-            ),
-            _tile(
-                e.get("button_check_and_update"),
-                "Check & Update",
-                "#9d72ff",
-                tap_toggle=True,
-            ),
-        ]
-    )
-
-    # Section 5: Hardware Health & 12V Battery Protection
-    sec_hardware_cards = _compact(
-        [
-            {
-                "type": "heading",
-                "heading": "Hardware & 12V Battery",
-                "heading_style": "title",
-                "icon": "mdi:chip",
-            },
             _gauge(
                 e.get("sensor_battery_voltage"),
                 "Battery Voltage",
@@ -626,33 +587,88 @@ def build_car_view(
             _tile(e.get("binary_parked_polling_paused"), "Parked Paused", "#9d72ff"),
             _tile(e.get("sensor_crash_report_count"), "Crash Reports", "#ff577b"),
             _tile(e.get("sensor_active_connection"), "Active Route", "#5ce8d9"),
+        ],
+    )
+
+    # Row 2 (Left): This Week — 4 rows total (matches All-Time Totals & Software & Updates)
+    sec_this_week = _section(
+        "This Week",
+        "mdi:calendar-week",
+        [
+            _tile(e.get("sensor_week_distance"), "Distance", "#4de8e8"),
+            _tile(e.get("sensor_week_duration"), "Drive Time", "#4de8e8"),
+            _tile(e.get("sensor_week_engaged_percent"), "Engaged", "#5ce8d9"),
+            _tile(e.get("sensor_week_aol_percent"), "AOL", "#5ce8d9"),
+            _tile(e.get("sensor_week_drives"), "Drives", "#9d72ff", 12),
+        ],
+    )
+
+    # Row 2 (Center): All-Time Totals — 4 rows total (mirrors This Week 1:1)
+    sec_all_time = _section(
+        "All-Time Totals",
+        "mdi:trophy-outline",
+        [
+            _tile(e.get("sensor_total_distance"), "Distance", "#4de8e8"),
+            _tile(e.get("sensor_total_duration"), "Drive Time", "#4de8e8"),
+            _tile(e.get("sensor_total_engaged_percent"), "Engaged", "#5ce8d9"),
+            _tile(e.get("sensor_total_aol_percent"), "AOL", "#5ce8d9"),
+            _tile(e.get("sensor_total_drives"), "Drives", "#9d72ff", 12),
+        ],
+    )
+
+    # Row 2 (Right): Software & Updates — 4 rows total (uniform 6+6 tile pairs)
+    sec_software = _section(
+        "Software & Updates",
+        "mdi:rocket-launch-outline",
+        [
+            _tile(e.get("update_software"), "StarPilot Software", "#9d72ff"),
+            _tile(e.get("update_agnos"), "AGNOS OS", "#5ce8d9"),
+            _tile(e.get("sensor_updater_status"), "Updater Status", "#4de8e8"),
+            _tile(e.get("sensor_software_branch"), "Branch", "#9d72ff"),
+            _tile(
+                e.get("button_check_updates"),
+                "Check Updates",
+                "#4de8e8",
+                tap_toggle=True,
+            ),
+            _tile(
+                e.get("button_check_and_update"),
+                "Check & Update",
+                "#9d72ff",
+                tap_toggle=True,
+            ),
+        ],
+    )
+
+    # Row 3 (Left + Center, span 2): 24h Battery Voltage trend — 4 rows total
+    sec_battery_history = _section(
+        "24h Battery Voltage",
+        "mdi:chart-line",
+        [
             {
                 "type": "history-graph",
-                "title": "24h Battery Voltage",
                 "hours_to_show": 24,
-                "grid_options": {"columns": 12},
+                "grid_options": {"columns": "full", "rows": 3},
                 "entities": [
                     {"entity": e["sensor_battery_voltage"], "name": "Battery (V)"}
                 ],
             }
             if "sensor_battery_voltage" in e
             else None,
-        ]
+        ],
+        column_span=2,
     )
 
-    # Section 6: Sentry Mode & Cached Parked Snapshot (never uses camera_view: auto;
-    # hides empty photo cards until a Sentry event or in-memory parked snapshot exists)
+    # Row 3 (Right): Sentry Mode & Cached Parked Snapshot — 4 rows total
+    # (never uses camera_view: auto; hides empty photo cards until a Sentry event or
+    # explicit parked snapshot exists)
     latest_sentry_id = e.get("sensor_latest_sentry_event")
     capture_btn_id = e.get("button_capture_wide_snapshot")
     snapshot_ready_id = e.get("binary_parked_snapshot_available")
-    sec_sentry_cards = _compact(
+    sec_sentry = _section(
+        "Sentry Mode & Parked Camera",
+        "mdi:shield-car",
         [
-            {
-                "type": "heading",
-                "heading": "Sentry Mode & Parked Camera",
-                "heading_style": "title",
-                "icon": "mdi:shield-car",
-            },
             _tile(e.get("sensor_sentry_event_count"), "Sentry Events", "#9d72ff"),
             _tile(latest_sentry_id, "Latest Event", "#ffc878"),
             _tile(e.get("switch_sentry_motion_alerts"), "Motion Alerts", "#9d72ff"),
@@ -690,21 +706,22 @@ def build_car_view(
                 if "camera_wide_snapshot" in e
                 else None,
             ),
-        ]
+        ],
     )
 
-    sections = [hero_section] + [
-        {"type": "grid", "cards": cards}
-        for cards in (
-            sec_vehicle_cards,
-            sec_last_drive_cards,
-            sec_habits_cards,
-            sec_software_cards,
-            sec_hardware_cards,
-            sec_sentry_cards,
-        )
-        if cards
-    ]
+    sections = _compact(
+        [
+            hero_section,
+            sec_last_drive,
+            sec_vehicle,
+            sec_hardware,
+            sec_this_week,
+            sec_all_time,
+            sec_software,
+            sec_battery_history,
+            sec_sentry,
+        ]
+    )
 
     return {
         "title": car_name,
@@ -712,7 +729,7 @@ def build_car_view(
         "icon": DASHBOARD_ICON,
         "type": "sections",
         "max_columns": 3,
-        "dense_section_placement": True,
+        "dense_section_placement": False,
         "theme": THEME_NAME,
         "badges": badges,
         "sections": sections,
