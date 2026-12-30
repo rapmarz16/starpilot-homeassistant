@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
-from ipaddress import IPv4Address, ip_address
+from ipaddress import IPv4Address, ip_address, ip_network
+import json
 import logging
 import re
+import time
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -22,11 +24,20 @@ from .const import (
     DEFAULT_LOCAL_PORT,
     DEFAULT_REQUEST_TIMEOUT,
     FIRESTAR_BASE_ORIGIN,
+    MAX_IMAGE_BYTES,
+    PRIMARY_FAILBACK_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 FIRESTAR_SLUG_RE = re.compile(r"^[A-Za-z0-9]{16}$")
+SENTRY_EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+TAILSCALE_CGNAT = ip_network("100.64.0.0/10")
+JPEG_SOI = b"\xff\xd8\xff"
 
 
 class StarPilotError(Exception):
@@ -42,7 +53,7 @@ class StarPilotAuthError(StarPilotError):
 
 
 class StarPilotActionError(StarPilotError):
-    """Raised when a device action is rejected (e.g., vehicle not parked)."""
+    """Raised when a device action or optional feature is rejected (e.g., not parked)."""
 
 
 def normalize_firestar_slug(raw: str) -> str:
@@ -52,8 +63,10 @@ def normalize_firestar_slug(raw: str) -> str:
         return cleaned
 
     parsed = urlsplit(cleaned if "://" in cleaned else f"https://{cleaned}")
-    if parsed.hostname != "galaxy.firestar.link":
+    if parsed.scheme not in ("http", "https") or parsed.hostname != "galaxy.firestar.link":
         raise ValueError("Enter a valid galaxy.firestar.link URL or 16-character slug")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL credentials are not allowed")
 
     parts = [part for part in parsed.path.split("/") if part]
     if not parts or not FIRESTAR_SLUG_RE.fullmatch(parts[0]):
@@ -62,40 +75,66 @@ def normalize_firestar_slug(raw: str) -> str:
 
 
 def validate_tailscale_ipv4(raw: str) -> str:
-    """Validate that a Tailscale host is a literal IPv4 address.
+    """Validate that a Tailscale host is a literal IPv4 address in 100.64.0.0/10.
 
     StarPilot's Galaxy HTTP server validates the Host header against the local
     socket IPv4 address, so Tailscale connections must use the IPv4 literal.
     """
     cleaned = raw.strip()
-    if "://" in cleaned:
-        parsed = urlsplit(cleaned)
-        cleaned = parsed.hostname or ""
-    elif ":" in cleaned:
-        cleaned = cleaned.split(":", 1)[0]
+    if not cleaned or "@" in cleaned or "/" in cleaned or "?" in cleaned or "#" in cleaned:
+        raise ValueError("Enter a plain Tailscale IPv4 address (100.64.0.0/10)")
+    if cleaned.lower().startswith("https://"):
+        raise ValueError("Tailscale direct Galaxy access uses HTTP over WireGuard, not HTTPS")
+    if ":" in cleaned:
+        raise ValueError("Enter only the Tailscale IPv4 address without port or scheme")
 
     try:
         addr = ip_address(cleaned)
     except ValueError as err:
-        raise ValueError("Enter a literal Tailscale IPv4 address (e.g., 100.x.y.z)") from err
+        raise ValueError("Enter a literal Tailscale IPv4 address (100.x.y.z)") from err
 
-    if not isinstance(addr, IPv4Address) or addr.is_unspecified:
-        raise ValueError("Enter a literal Tailscale IPv4 address (e.g., 100.x.y.z)")
+    if not isinstance(addr, IPv4Address) or addr not in TAILSCALE_CGNAT:
+        raise ValueError("Tailscale IP must be within 100.64.0.0/10")
     return str(addr)
 
 
 def normalize_local_host(raw: str) -> str:
-    """Normalize a local LAN hostname or IP address."""
+    """Validate a plain local LAN hostname or IPv4 address (rejecting schemes/paths/userinfo)."""
     cleaned = raw.strip()
-    if "://" in cleaned:
-        parsed = urlsplit(cleaned)
-        cleaned = parsed.hostname or ""
-    elif ":" in cleaned:
-        cleaned = cleaned.split(":", 1)[0]
-    cleaned = cleaned.strip().rstrip("/")
     if not cleaned:
         raise ValueError("Enter a local hostname (e.g., galaxy.local) or IP address")
-    return cleaned
+    if cleaned.lower().startswith("https://"):
+        raise ValueError("Local Galaxy uses HTTP; remove https://")
+    if "://" in cleaned:
+        parsed = urlsplit(cleaned)
+        if parsed.scheme != "http" or parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ValueError("Enter a plain hostname or IPv4 address without path or credentials")
+        cleaned = parsed.hostname or ""
+    if any(ch in cleaned for ch in ("/", "?", "#", "@", " ", "\t", "\r", "\n")):
+        raise ValueError("Enter a plain hostname or IPv4 address without path or credentials")
+    if ":" in cleaned:
+        raise ValueError("Enter only the hostname or IPv4 address (set the port in the Port field)")
+
+    cleaned = cleaned.rstrip(".")
+    try:
+        addr = ip_address(cleaned)
+    except ValueError:
+        if not HOSTNAME_RE.fullmatch(cleaned):
+            raise ValueError("Invalid local hostname") from None
+        return cleaned
+
+    if not isinstance(addr, IPv4Address) or addr.is_unspecified:
+        raise ValueError("Enter a valid IPv4 address")
+    return str(addr)
+
+
+def validate_sentry_image_params(event_id: str, camera: str) -> tuple[str, str]:
+    """Validate Sentry event ID and camera name before URL path interpolation."""
+    if not isinstance(event_id, str) or not SENTRY_EVENT_ID_RE.fullmatch(event_id):
+        raise ValueError("Invalid Sentry event ID")
+    if not isinstance(camera, str) or camera not in CAMERAS:
+        raise ValueError("Invalid Sentry camera name")
+    return event_id, camera
 
 
 @dataclass(frozen=True)
@@ -106,6 +145,13 @@ class GalaxyEndpoint:
     base_url: str
     origin: str
     slug: str | None = None
+
+    @property
+    def redacted_label(self) -> str:
+        """Safe label for logs and error strings (never exposes Firestar slug)."""
+        if self.mode == CONN_FIRESTAR:
+            return f"{FIRESTAR_BASE_ORIGIN}/<redacted>"
+        return self.base_url
 
     @classmethod
     def from_firestar(cls, url_or_slug: str) -> GalaxyEndpoint:
@@ -122,10 +168,7 @@ class GalaxyEndpoint:
     def from_local(cls, host: str, port: int = DEFAULT_LOCAL_PORT) -> GalaxyEndpoint:
         """Create an endpoint for local LAN or mDNS access."""
         norm_host = normalize_local_host(host)
-        if port == 80:
-            base = f"http://{norm_host}"
-        else:
-            base = f"http://{norm_host}:{port}"
+        base = f"http://{norm_host}" if port == 80 else f"http://{norm_host}:{port}"
         return cls(mode=CONN_LOCAL, base_url=base, origin=base)
 
     @classmethod
@@ -137,7 +180,7 @@ class GalaxyEndpoint:
 
 
 class StarPilotGalaxyClient:
-    """Async client for StarPilot's Galaxy HTTP API with automatic fallback and auth."""
+    """Async client for StarPilot's Galaxy HTTP API with isolated sessions and failover."""
 
     def __init__(
         self,
@@ -157,6 +200,7 @@ class StarPilotGalaxyClient:
             ep.base_url: asyncio.Lock() for ep in self._endpoints
         }
         self._active_endpoint: GalaxyEndpoint = self._endpoints[0]
+        self._last_primary_probe: float = 0.0
 
     @property
     def active_endpoint(self) -> GalaxyEndpoint:
@@ -169,9 +213,19 @@ class StarPilotGalaxyClient:
         return list(self._endpoints)
 
     def _ordered_endpoints(self) -> list[GalaxyEndpoint]:
-        """Try the last working endpoint first, then fall back to others."""
+        """Try the active endpoint first, periodically probing primary to fail back."""
         if len(self._endpoints) == 1:
             return self._endpoints
+
+        primary = self._endpoints[0]
+        now = time.monotonic()
+        if (
+            self._active_endpoint != primary
+            and (now - self._last_primary_probe) >= PRIMARY_FAILBACK_INTERVAL
+        ):
+            self._last_primary_probe = now
+            return list(self._endpoints)
+
         others = [ep for ep in self._endpoints if ep != self._active_endpoint]
         return [self._active_endpoint, *others]
 
@@ -189,10 +243,18 @@ class StarPilotGalaxyClient:
                 return parsed["galaxy_session"].value
         return None
 
-    async def _authenticate(self, endpoint: GalaxyEndpoint) -> None:
-        """Authenticate against the specified endpoint and store its session cookie."""
+    async def _authenticate(
+        self, endpoint: GalaxyEndpoint, *, stale_cookie: str | None = None
+    ) -> None:
+        """Authenticate against endpoint with double-checked locking to prevent races."""
         lock = self._auth_locks[endpoint.base_url]
         async with lock:
+            current = self._cookies.get(endpoint.base_url)
+            if current and current != stale_cookie:
+                return
+            if stale_cookie is not None and current == stale_cookie:
+                self._cookies.pop(endpoint.base_url, None)
+
             if endpoint.mode == CONN_FIRESTAR:
                 await self._authenticate_firestar(endpoint)
             else:
@@ -228,48 +290,50 @@ class StarPilotGalaxyClient:
                 if cookie:
                     self._cookies[endpoint.base_url] = cookie
                     return
-                if resp.status in (401, 403):
-                    raise StarPilotAuthError("Invalid Galaxy password for Firestar Link")
-                # Gateway returns 200 with HTML error on wrong password or 302 with cookie on success.
-                if resp.status == 200:
+                if resp.status in (200, 401, 403):
                     raise StarPilotAuthError("Invalid Galaxy password for Firestar Link")
                 raise StarPilotConnectionError(
                     f"Unexpected Firestar Link auth response: HTTP {resp.status}"
                 )
         except (aiohttp.ClientError, TimeoutError) as err:
             raise StarPilotConnectionError(
-                f"Unable to reach Firestar Link gateway: {err}"
+                f"Unable to reach Firestar Link gateway: {type(err).__name__}"
             ) from err
 
     async def _authenticate_direct(self, endpoint: GalaxyEndpoint) -> None:
-        """Authenticate directly with Galaxy on LAN or Tailscale."""
+        """Authenticate directly with Galaxy on LAN or Tailscale (never follows redirects)."""
+        timeout = aiohttp.ClientTimeout(total=self._timeout)
+
         if not self._password:
-            # On RFC1918 LAN without a configured password, GET /api/auth/session
-            # issues a loopback/local session cookie automatically if permitted.
             if endpoint.mode == CONN_TAILSCALE:
                 raise StarPilotAuthError("Password is required for Tailscale access")
             session_url = f"{endpoint.base_url}/api/auth/session"
-            timeout = aiohttp.ClientTimeout(total=self._timeout)
             try:
-                async with self._session.get(session_url, timeout=timeout) as resp:
+                async with self._session.get(
+                    session_url, allow_redirects=False, timeout=timeout
+                ) as resp:
                     cookie = self._extract_session_cookie(resp)
                     if cookie:
                         self._cookies[endpoint.base_url] = cookie
                         return
                     if resp.status == 200:
-                        data = await resp.json(content_type=None)
+                        data = await self._safe_json(resp)
                         if isinstance(data, dict) and data.get("authenticated"):
                             return
                     if resp.status in (401, 403):
                         raise StarPilotAuthError(
                             "Galaxy requires a password on this device"
                         )
+                    if resp.status in (502, 503, 504):
+                        raise StarPilotConnectionError(
+                            f"Galaxy unavailable at {endpoint.redacted_label} (HTTP {resp.status})"
+                        )
                     raise StarPilotAuthError(
                         "Galaxy requires a password; configure one in the integration"
                     )
             except (aiohttp.ClientError, TimeoutError) as err:
                 raise StarPilotConnectionError(
-                    f"Unable to reach Galaxy at {endpoint.base_url}: {err}"
+                    f"Unable to reach Galaxy at {endpoint.redacted_label}: {type(err).__name__}"
                 ) from err
 
         login_url = f"{endpoint.base_url}/api/auth/login"
@@ -277,36 +341,80 @@ class StarPilotGalaxyClient:
             "Origin": endpoint.origin,
             "Content-Type": "application/json",
         }
-        timeout = aiohttp.ClientTimeout(total=self._timeout)
         try:
             async with self._session.post(
                 login_url,
                 json={"password": self._password},
                 headers=headers,
+                allow_redirects=False,
                 timeout=timeout,
             ) as resp:
                 cookie = self._extract_session_cookie(resp)
-                if resp.status == 200 and cookie:
-                    self._cookies[endpoint.base_url] = cookie
-                    return
                 if resp.status == 200:
-                    # Cookie may be stored in session jar if present.
+                    if not cookie:
+                        raise StarPilotAuthError(
+                            "Galaxy login succeeded without issuing a session cookie"
+                        )
+                    self._cookies[endpoint.base_url] = cookie
                     return
                 if resp.status in (401, 403):
                     raise StarPilotAuthError("Invalid Galaxy password")
                 if resp.status == 503:
-                    raise StarPilotAuthError(
-                        "Local Galaxy password authentication is not configured on device"
+                    err_text = await self._safe_error_message(resp)
+                    raise StarPilotActionError(
+                        err_text or "Local Galaxy password authentication is unavailable"
+                    )
+                if resp.status in (301, 302, 303, 307, 308):
+                    raise StarPilotConnectionError(
+                        f"Unexpected redirect from {endpoint.redacted_label} (HTTP {resp.status})"
                     )
                 if resp.status in (502, 504):
                     raise StarPilotConnectionError(f"Galaxy unavailable (HTTP {resp.status})")
                 raise StarPilotConnectionError(
-                    f"Unexpected login status from {endpoint.base_url}: HTTP {resp.status}"
+                    f"Unexpected login status from {endpoint.redacted_label}: HTTP {resp.status}"
                 )
         except (aiohttp.ClientError, TimeoutError) as err:
             raise StarPilotConnectionError(
-                f"Unable to reach Galaxy at {endpoint.base_url}: {err}"
+                f"Unable to reach Galaxy at {endpoint.redacted_label}: {type(err).__name__}"
             ) from err
+
+    @staticmethod
+    async def _read_bounded_bytes(
+        resp: aiohttp.ClientResponse, max_bytes: int = MAX_IMAGE_BYTES
+    ) -> bytes:
+        """Read binary response up to max_bytes to prevent unbounded memory growth."""
+        content_len = resp.headers.get("Content-Length")
+        if content_len and content_len.isdigit() and int(content_len) > max_bytes:
+            raise StarPilotError(
+                f"Image response exceeds {max_bytes} byte safety limit"
+            )
+        buf = bytearray()
+        async for chunk in resp.content.iter_chunked(65536):
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise StarPilotError(
+                    f"Image response exceeds {max_bytes} byte safety limit"
+                )
+        return bytes(buf)
+
+    @staticmethod
+    async def _safe_json(resp: aiohttp.ClientResponse) -> Any:
+        """Parse JSON safely, converting malformed payloads to StarPilotError."""
+        try:
+            return await resp.json(content_type=None)
+        except (ValueError, json.JSONDecodeError, aiohttp.ContentTypeError) as err:
+            raise StarPilotError("Malformed JSON response from Galaxy") from err
+
+    @staticmethod
+    async def _safe_error_message(resp: aiohttp.ClientResponse) -> str:
+        """Extract JSON error message if present without raising."""
+        try:
+            data = await resp.json(content_type=None)
+            if isinstance(data, dict) and isinstance(data.get("error"), str):
+                return data["error"]
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
 
     async def _request_endpoint(
         self,
@@ -327,16 +435,18 @@ class StarPilotGalaxyClient:
             await self._authenticate(endpoint)
 
         url = f"{endpoint.base_url}{path}"
-        headers: dict[str, str] = {"Accept": "application/json" if not expect_bytes else "*/*"}
+        headers: dict[str, str] = {
+            "Accept": "application/json" if not expect_bytes else "image/jpeg, */*"
+        }
         if method != "GET":
             headers["Origin"] = endpoint.origin
             headers["Referer"] = f"{endpoint.base_url}/"
             if json_body is not None:
                 headers["Content-Type"] = "application/json"
 
-        cookie_val = self._cookies.get(endpoint.base_url)
-        if cookie_val:
-            headers["Cookie"] = f"galaxy_session={cookie_val}"
+        sent_cookie = self._cookies.get(endpoint.base_url)
+        if sent_cookie:
+            headers["Cookie"] = f"galaxy_session={sent_cookie}"
 
         timeout = aiohttp.ClientTimeout(total=timeout_seconds or self._timeout)
         try:
@@ -351,8 +461,7 @@ class StarPilotGalaxyClient:
             ) as resp:
                 if resp.status in (302, 303, 307, 401):
                     if allow_reauth:
-                        self._cookies.pop(endpoint.base_url, None)
-                        await self._authenticate(endpoint)
+                        await self._authenticate(endpoint, stale_cookie=sent_cookie)
                         return await self._request_endpoint(
                             endpoint,
                             method,
@@ -366,12 +475,23 @@ class StarPilotGalaxyClient:
                     raise StarPilotAuthError("Galaxy session rejected or expired")
 
                 if resp.status == 403:
-                    raise StarPilotAuthError("Forbidden by Galaxy server")
-
-                if resp.status in (502, 503, 504):
                     err_text = await self._safe_error_message(resp)
+                    raise StarPilotActionError(
+                        err_text or "Access forbidden by Galaxy endpoint"
+                    )
+
+                if resp.status == 503:
+                    err_text = await self._safe_error_message(resp)
+                    if err_text:
+                        # StarPilot returns 503 + JSON {"error": "..."} for unavailable features.
+                        raise StarPilotActionError(err_text)
                     raise StarPilotConnectionError(
-                        err_text or f"Galaxy unavailable (HTTP {resp.status})"
+                        f"Galaxy unavailable at {endpoint.redacted_label} (HTTP 503)"
+                    )
+
+                if resp.status in (502, 504):
+                    raise StarPilotConnectionError(
+                        f"Galaxy unavailable at {endpoint.redacted_label} (HTTP {resp.status})"
                     )
 
                 if resp.status in (400, 404, 405, 409):
@@ -388,15 +508,11 @@ class StarPilotGalaxyClient:
                 if new_cookie:
                     self._cookies[endpoint.base_url] = new_cookie
 
-                if expect_bytes:
-                    return await resp.read()
-
-                content_type = resp.headers.get("Content-Type", "")
-                if "text/html" in content_type.lower():
-                    # Firestar Link gateway renders login HTML with 200 when unauthenticated.
+                content_type = resp.headers.get("Content-Type", "").lower()
+                if "text/html" in content_type:
+                    # Firestar Link gateway renders login HTML with HTTP 200 when unauthenticated.
                     if allow_reauth and endpoint.mode == CONN_FIRESTAR:
-                        self._cookies.pop(endpoint.base_url, None)
-                        await self._authenticate(endpoint)
+                        await self._authenticate(endpoint, stale_cookie=sent_cookie)
                         return await self._request_endpoint(
                             endpoint,
                             method,
@@ -409,22 +525,17 @@ class StarPilotGalaxyClient:
                         )
                     raise StarPilotAuthError("Galaxy gateway requires sign-in")
 
-                return await resp.json(content_type=None)
+                if expect_bytes:
+                    raw = await self._read_bounded_bytes(resp)
+                    if not raw.startswith(JPEG_SOI):
+                        raise StarPilotError("Expected JPEG image data from Galaxy")
+                    return raw
+
+                return await self._safe_json(resp)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise StarPilotConnectionError(
-                f"Connection failed to {endpoint.base_url}{path}: {err}"
+                f"Connection failed to {endpoint.redacted_label}{path}: {type(err).__name__}"
             ) from err
-
-    @staticmethod
-    async def _safe_error_message(resp: aiohttp.ClientResponse) -> str:
-        """Extract JSON error message if present without raising."""
-        try:
-            data = await resp.json(content_type=None)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                return data["error"]
-        except Exception:  # noqa: BLE001
-            pass
-        return ""
 
     async def _request(
         self,
@@ -435,10 +546,14 @@ class StarPilotGalaxyClient:
         json_body: dict[str, Any] | None = None,
         expect_bytes: bool = False,
         timeout_seconds: float | None = None,
+        allow_failover: bool | None = None,
     ) -> Any:
-        """Try active endpoint first, falling back to secondary endpoint on connection failure."""
+        """Send request; fail over across endpoints for safe/idempotent reads only."""
+        can_failover = (method == "GET") if allow_failover is None else allow_failover
+        endpoints = self._ordered_endpoints() if can_failover else [self._active_endpoint]
+
         last_conn_err: StarPilotConnectionError | None = None
-        for endpoint in self._ordered_endpoints():
+        for endpoint in endpoints:
             try:
                 result = await self._request_endpoint(
                     endpoint,
@@ -455,7 +570,7 @@ class StarPilotGalaxyClient:
                 _LOGGER.debug(
                     "StarPilot endpoint %s (%s) unreachable for %s: %s",
                     endpoint.mode,
-                    endpoint.base_url,
+                    endpoint.redacted_label,
                     path,
                     err,
                 )
@@ -537,9 +652,10 @@ class StarPilotGalaxyClient:
 
     async def async_get_sentry_image(self, event_id: str, camera: str) -> bytes:
         """Fetch JPEG bytes for a specific Sentry Mode event photo."""
+        valid_id, valid_cam = validate_sentry_image_params(event_id, camera)
         return await self._request(
             "GET",
-            f"/api/sentry/image/{event_id}/{camera}",
+            f"/api/sentry/image/{valid_id}/{valid_cam}",
             expect_bytes=True,
         )
 
@@ -548,42 +664,77 @@ class StarPilotGalaxyClient:
         data = await self._request("GET", "/api/crash-reports")
         return data if isinstance(data, dict) else {}
 
-    async def async_validate_connection(self) -> dict[str, Any]:
-        """Validate connectivity and credentials; return device metadata for config flow."""
-        device_name = ""
+    async def async_validate_endpoint(self, endpoint: GalaxyEndpoint) -> dict[str, Any]:
+        """Validate a specific endpoint's reachability and credentials."""
+        name_resp = await self._request_endpoint(endpoint, "GET", "/api/galaxy/device-name")
+        device_name = (
+            name_resp.get("name", "").strip()
+            if isinstance(name_resp, dict) and isinstance(name_resp.get("name"), str)
+            else ""
+        )
+
         galaxy_status: dict[str, Any] = {}
         software_status: dict[str, Any] = {}
         system_summary: dict[str, Any] = {}
-
-        # Probe device-name first to validate auth & reachability
-        device_name = await self.async_get_device_name()
-
-        for key, coro in (
-            ("galaxy_status", self.async_get_galaxy_status()),
-            ("software_status", self.async_get_software_status()),
-            ("system_summary", self.async_get_system_summary()),
+        for path, target in (
+            ("/api/galaxy/status", "galaxy"),
+            ("/api/software/status", "software"),
+            ("/api/system/summary", "system"),
         ):
             try:
-                val = await coro
-                if key == "galaxy_status":
-                    galaxy_status = val
-                elif key == "software_status":
-                    software_status = val
-                elif key == "system_summary":
-                    system_summary = val
+                val = await self._request_endpoint(endpoint, "GET", path)
+            except StarPilotAuthError:
+                raise
             except StarPilotError:
-                pass
+                continue
+            if isinstance(val, dict):
+                if target == "galaxy":
+                    galaxy_status = val
+                elif target == "software":
+                    software_status = val
+                elif target == "system":
+                    system_summary = val
 
-        # Derive a stable unique identifier: Firestar slug if known, else endpoint base.
-        unique_id = self._derive_unique_id(galaxy_status)
         return {
             "device_name": device_name,
-            "unique_id": unique_id,
             "galaxy_status": galaxy_status,
             "software_status": software_status,
             "device_type": system_summary.get("deviceType"),
-            "active_mode": self._active_endpoint.mode,
+            "active_mode": endpoint.mode,
         }
+
+    async def async_validate_connection(
+        self, *, validate_fallback: bool = False
+    ) -> dict[str, Any]:
+        """Validate primary (and optionally fallback) endpoints; return device metadata."""
+        primary_info: dict[str, Any] | None = None
+        last_conn_err: StarPilotConnectionError | None = None
+
+        for idx, ep in enumerate(self._endpoints):
+            try:
+                info = await self.async_validate_endpoint(ep)
+            except StarPilotAuthError:
+                raise
+            except StarPilotConnectionError as err:
+                last_conn_err = err
+                if validate_fallback and idx > 0 and primary_info is not None:
+                    raise StarPilotConnectionError(
+                        f"Fallback endpoint ({ep.mode}) unreachable"
+                    ) from err
+                continue
+            else:
+                if primary_info is None:
+                    primary_info = info
+                    self._active_endpoint = ep
+                if not validate_fallback:
+                    break
+
+        if primary_info is None:
+            assert last_conn_err is not None
+            raise last_conn_err
+
+        unique_id = self._derive_unique_id(primary_info["galaxy_status"])
+        return {**primary_info, "unique_id": unique_id}
 
     def _derive_unique_id(self, galaxy_status: dict[str, Any]) -> str:
         """Derive a stable unique ID across Firestar Link / LAN / Tailscale."""
@@ -602,7 +753,7 @@ class StarPilotGalaxyClient:
         return f"starpilot_{primary.base_url}"
 
     # ------------------------------------------------------------------
-    # Safe non-driving actions (no driving-behavior mutations)
+    # Safe non-driving actions (no driving-behavior mutations, never auto-replayed)
     # ------------------------------------------------------------------
 
     async def async_software_action(
@@ -616,7 +767,9 @@ class StarPilotGalaxyClient:
             if not branch:
                 raise ValueError("Target branch is required for software install/update")
             payload["branch"] = branch
-        data = await self._request("POST", "/api/software/action", json_body=payload)
+        data = await self._request(
+            "POST", "/api/software/action", json_body=payload, allow_failover=False
+        )
         return data if isinstance(data, dict) else {}
 
     async def async_set_navigation_destination(
@@ -642,7 +795,9 @@ class StarPilotGalaxyClient:
             "revision": revision,
             "destination": destination,
         }
-        data = await self._request("POST", "/api/navigation/action", json_body=payload)
+        data = await self._request(
+            "POST", "/api/navigation/action", json_body=payload, allow_failover=False
+        )
         return data if isinstance(data, dict) else {}
 
     async def async_clear_navigation_destination(self) -> dict[str, Any]:
@@ -650,7 +805,9 @@ class StarPilotGalaxyClient:
         nav = await self.async_get_navigation_status()
         revision = str(nav.get("revision", "0"))
         payload = {"action": "clear", "revision": revision}
-        data = await self._request("POST", "/api/navigation/action", json_body=payload)
+        data = await self._request(
+            "POST", "/api/navigation/action", json_body=payload, allow_failover=False
+        )
         return data if isinstance(data, dict) else {}
 
     async def async_set_sentry_alert(self, alert_type: str, enabled: bool) -> dict[str, Any]:
@@ -663,7 +820,10 @@ class StarPilotGalaxyClient:
             "enabled": bool(enabled),
         }
         data = await self._request(
-            "POST", "/api/sentry/notifications", json_body=payload
+            "POST",
+            "/api/sentry/notifications",
+            json_body=payload,
+            allow_failover=False,
         )
         return data if isinstance(data, dict) else {}
 
@@ -677,4 +837,5 @@ class StarPilotGalaxyClient:
             json_body={"camera": camera},
             expect_bytes=True,
             timeout_seconds=CAMERA_REQUEST_TIMEOUT,
+            allow_failover=False,
         )

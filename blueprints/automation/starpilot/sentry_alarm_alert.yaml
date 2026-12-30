@@ -46,9 +46,9 @@ condition:
   - condition: template
     value_template: >
       {% set kind = trigger.to_state.state if trigger.to_state else '' %}
-      {% set eid = trigger.to_state.attributes.get('event_id') if trigger.to_state else '' %}
-      {% set old_eid = trigger.from_state.attributes.get('event_id') if trigger.from_state else '' %}
-      {{ eid not in (none, '') and eid != old_eid and (not alarm_only or kind == 'alarm') }}
+      {% set eid = trigger.to_state.attributes.get('event_id') if trigger.to_state else none %}
+      {% set old_eid = trigger.from_state.attributes.get('event_id') if trigger.from_state else none %}
+      {{ eid not in (none, '') and old_eid not in (none, '') and eid != old_eid and (not alarm_only or kind == 'alarm') }}
 
 variables:
   alarm_only: !input alarm_only
@@ -63,6 +63,6 @@ action:
         Sentry {{ states(sentry_sensor) }} detected at
         {{ state_attr(sentry_sensor, 'timestamp') | default('just now', true) }}.
       data:
-        entity_id: "{{ sentry_image }}"
+        image: "{{ state_attr(sentry_image, 'entity_picture') | default('', true) }}"
   - choose: []
     default: !input extra_actions

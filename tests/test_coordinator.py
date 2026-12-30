@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import time
 from typing import Any
 
 import pytest
@@ -25,11 +26,14 @@ from custom_components.starpilot.const import (
     CONF_OFFLINE_SCAN_INTERVAL,
     CONF_PARKED_POLL_MODE,
     CONF_PARKED_SCAN_INTERVAL,
+    LOW_VOLTAGE_MIN_INTERVAL,
     PARKED_MODE_HEARTBEAT_ONLY,
     PARKED_MODE_PAUSE,
+    PAUSE_VOLTAGE_CHECK_INTERVAL,
     STATE_DRIVING,
     STATE_OFFLINE,
     STATE_PARKED,
+    STATE_UNKNOWN,
 )
 from custom_components.starpilot.coordinator import StarPilotDataUpdateCoordinator
 
@@ -57,9 +61,10 @@ class MockGalaxyClient:
 
     def __init__(self) -> None:
         self.active_endpoint = GalaxyEndpoint.from_firestar(FIRESTAR_URL)
+        self.endpoints = [self.active_endpoint]
         self.calls: list[str] = []
         self.device_state: dict[str, Any] | Exception = dict(DEVICE_STATE_DRIVING)
-        self.system_summary: dict[str, Any] = dict(SYSTEM_SUMMARY_NORMAL)
+        self.system_summary: dict[str, Any] | Exception = dict(SYSTEM_SUMMARY_NORMAL)
         self.drive_stats: dict[str, Any] = dict(DRIVE_STATS_RESPONSE)
 
     async def async_get_device_state(self) -> dict[str, Any]:
@@ -70,6 +75,8 @@ class MockGalaxyClient:
 
     async def async_get_system_summary(self) -> dict[str, Any]:
         self.calls.append("system_summary")
+        if isinstance(self.system_summary, Exception):
+            raise self.system_summary
         return self.system_summary
 
     async def async_get_navigation_status(self) -> dict[str, Any]:
@@ -117,112 +124,122 @@ class MockGalaxyClient:
         return dict(SENTRY_NOTIFICATIONS_RESPONSE)
 
 
-async def test_tiered_polling_driving_and_offline_caching() -> None:
-    """Driving polls fast endpoints every tick, heavy only on interval; offline preserves cache."""
+async def test_post_drive_sync_retries_until_analysis_settled_and_on_offline_return() -> None:
+    """Post-drive sync retries drive_stats while analyzing, and runs again after offline -> parked."""
     hass = HomeAssistant(time_zone="America/New_York")
     entry = ConfigEntry(
-        data={CONF_DEVICE_NAME: "My Civic"},
         options={
-            CONF_ACTIVE_SCAN_INTERVAL: 25,
-            CONF_HEAVY_SCAN_INTERVAL: 300,
-            CONF_OFFLINE_SCAN_INTERVAL: 180,
-        },
+            CONF_PARKED_POLL_MODE: PARKED_MODE_PAUSE,
+            CONF_PARKED_SCAN_INTERVAL: 600,
+        }
     )
     client = MockGalaxyClient()
+    client.device_state = dict(DEVICE_STATE_PARKED)
+    analyzing_stats = {
+        **DRIVE_STATS_RESPONSE,
+        "analysis": {**DRIVE_STATS_RESPONSE["analysis"], "state": "analyzing"},
+    }
+    client.drive_stats = analyzing_stats
+
     coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
-
-    # Tick 1 (first sync): fetches fast + heavy
     await coord.async_config_entry_first_refresh()
-    assert coord.data.online is True
-    assert coord.data.vehicle_state == STATE_DRIVING
-    assert coord.update_interval == timedelta(seconds=25)
-    assert "drive_stats:America/New_York" in client.calls
-    assert coord.data.drive_stats["totals"]["drives"] == 62
+    assert coord._parked_post_drive_synced is False  # still analyzing!
 
-    # Tick 2 (immediately after while driving): fast only, heavy skipped
+    # Next tick retries ONLY drive_stats (+ heartbeat/summary) until settled
     client.calls.clear()
+    client.drive_stats = dict(DRIVE_STATS_RESPONSE)  # state = "ready"
     await coord.async_request_refresh()
-    assert "device_state" in client.calls
-    assert "system_summary" in client.calls
-    assert "navigation_status" in client.calls
-    assert not any(c.startswith("drive_stats") for c in client.calls)
+    assert coord._parked_post_drive_synced is True
+    assert "drive_stats:America/New_York" in client.calls
+    assert "software_status" not in client.calls
 
-    # Tick 3 (ignition turned off, device unreachable): preserves cached stats cleanly!
-    client.calls.clear()
-    client.device_state = StarPilotConnectionError("offline")
+    # Go offline (LAN user drives away) -> clears _parked_post_drive_synced
+    client.device_state = StarPilotConnectionError("away")
     await coord.async_request_refresh()
     assert coord.data.online is False
-    assert coord.data.vehicle_state == STATE_OFFLINE
-    assert coord.update_interval == timedelta(seconds=180)
-    assert coord.data.drive_stats["totals"]["drives"] == 62  # preserved!
+    assert coord._parked_post_drive_synced is False
+
+    # Return home parked -> triggers fresh post-drive sync!
+    client.calls.clear()
+    client.device_state = dict(DEVICE_STATE_PARKED)
+    await coord.async_request_refresh()
+    assert any(c.startswith("drive_stats") for c in client.calls)
+    assert coord._parked_post_drive_synced is True
 
 
-async def test_parked_pause_mode_protects_battery() -> None:
-    """In PARKED_MODE_PAUSE, coordinator performs 1 post-drive sync then pauses heavy polling."""
+async def test_pause_mode_still_checks_voltage_periodically_and_lengthens_backoff() -> None:
+    """Pause mode runs periodic 12V safety check so low-voltage backoff activates and lengthens interval."""
     hass = HomeAssistant()
     entry = ConfigEntry(
         options={
             CONF_PARKED_POLL_MODE: PARKED_MODE_PAUSE,
-            CONF_PARKED_SCAN_INTERVAL: 900,
+            CONF_PARKED_SCAN_INTERVAL: 600,
+            CONF_LOW_VOLTAGE_THRESHOLD: 12.1,
         }
     )
     client = MockGalaxyClient()
+    client.device_state = dict(DEVICE_STATE_PARKED)
     coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
 
-    # Start driving
+    # Initial parked sync completes
     await coord.async_config_entry_first_refresh()
-    assert coord.data.vehicle_state == STATE_DRIVING
+    assert coord._parked_post_drive_synced is True
 
-    # Transition to parked -> should perform ONE post-drive sync
-    client.calls.clear()
-    client.device_state = dict(DEVICE_STATE_PARKED)
-    await coord.async_request_refresh()
-    assert coord.data.vehicle_state == STATE_PARKED
-    assert coord.data.parked_polling_paused is False
-    assert coord.update_interval == timedelta(seconds=900)
-    assert any(c.startswith("drive_stats") for c in client.calls)
-
-    # Subsequent parked tick -> paused (heartbeat only!)
+    # Immediate next tick in pause mode -> skipped (paused)
     client.calls.clear()
     await coord.async_request_refresh()
     assert coord.data.parked_polling_paused is True
     assert client.calls == ["device_state"]
 
-    # Manual full refresh button overrides pause once
+    # Simulate 30+ minutes elapsed and battery dropped to 11.75V
+    coord._last_voltage_check = time.monotonic() - (PAUSE_VOLTAGE_CHECK_INTERVAL + 10)
+    client.system_summary = dict(SYSTEM_SUMMARY_LOW_BATTERY)
     client.calls.clear()
-    await coord.async_request_full_refresh()
-    assert any(c.startswith("drive_stats") for c in client.calls)
+    await coord.async_request_refresh()
+    assert "system_summary" in client.calls
+    assert coord.data.low_voltage_backoff is True
+    assert coord.update_interval >= timedelta(seconds=LOW_VOLTAGE_MIN_INTERVAL)
 
 
-async def test_low_voltage_backoff_throttles_parked_polling() -> None:
-    """When parked 12V drops below threshold, heavy and Sentry polling are skipped."""
+async def test_unknown_state_preserves_parked_interval_and_mid_tick_drop_aborts() -> None:
+    """state: null maps to STATE_UNKNOWN (no 30s polling); mid-tick disconnect marks offline immediately."""
     hass = HomeAssistant()
     entry = ConfigEntry(
         options={
-            CONF_PARKED_POLL_MODE: PARKED_MODE_HEARTBEAT_ONLY,
-            CONF_LOW_VOLTAGE_THRESHOLD: 12.1,
-            CONF_ENABLE_SENTRY_POLLING: True,
+            CONF_ACTIVE_SCAN_INTERVAL: 30,
+            CONF_PARKED_SCAN_INTERVAL: 600,
+            CONF_OFFLINE_SCAN_INTERVAL: 120,
         }
     )
     client = MockGalaxyClient()
     client.device_state = dict(DEVICE_STATE_PARKED)
-    client.system_summary = dict(SYSTEM_SUMMARY_LOW_BATTERY)  # 11.75V < 12.1V
     coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
-    # Clear initial force_full so automatic low-voltage throttle kicks in
-    coord._force_full_next = False
+    await coord.async_config_entry_first_refresh()
 
+    # Transient null state keeps parked interval
+    client.calls.clear()
+    client.device_state = {"state": None, "maxAgeMs": 0}
     await coord.async_request_refresh()
-    assert coord.data.low_voltage_backoff is True
-    assert client.calls == ["device_state", "system_summary"]
-    assert "sentry_events" not in client.calls
+    assert coord.data.vehicle_state == STATE_UNKNOWN
+    assert coord.update_interval == timedelta(seconds=600)
+    assert client.calls == ["device_state"]
+
+    # Mid-tick connection error aborts immediately and marks offline
+    client.calls.clear()
+    client.device_state = dict(DEVICE_STATE_DRIVING)
+    client.system_summary = StarPilotConnectionError("dropped mid-tick")
+    await coord.async_request_refresh()
+    assert coord.data.online is False
+    assert coord.data.vehicle_state == STATE_OFFLINE
+    assert "navigation_status" not in client.calls
 
 
-async def test_auth_error_triggers_config_entry_auth_failed() -> None:
-    """StarPilotAuthError raises ConfigEntryAuthFailed for HA reauth flow."""
+async def test_optional_endpoint_auth_error_triggers_reauth() -> None:
+    """StarPilotAuthError from an optional endpoint still raises ConfigEntryAuthFailed."""
     hass = HomeAssistant()
     entry = ConfigEntry()
     client = MockGalaxyClient()
-    client.device_state = StarPilotAuthError("Bad password")
+    client.system_summary = StarPilotAuthError("Session invalidated")
     coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
 
     with pytest.raises(ConfigEntryAuthFailed):

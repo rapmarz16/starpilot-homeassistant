@@ -10,7 +10,7 @@ import sys
 import types
 from typing import Any, Generic, TypeVar
 
-import voluptuous as vol
+import aiohttp
 
 _T = TypeVar("_T")
 
@@ -32,13 +32,12 @@ def _install_ha_shims() -> None:
                 setattr(sys.modules[parent_name], attr, mod)
         return mod
 
-    # Root & core modules
     _make_mod("homeassistant")
     core_mod = _make_mod("homeassistant.core")
     const_mod = _make_mod("homeassistant.const")
     exc_mod = _make_mod("homeassistant.exceptions")
     ce_mod = _make_mod("homeassistant.config_entries")
-    helpers_mod = _make_mod("homeassistant.helpers")
+    _make_mod("homeassistant.helpers")
     aiohttp_mod = _make_mod("homeassistant.helpers.aiohttp_client")
     cv_mod = _make_mod("homeassistant.helpers.config_validation")
     dr_mod = _make_mod("homeassistant.helpers.device_registry")
@@ -47,7 +46,6 @@ def _install_ha_shims() -> None:
     sel_mod = _make_mod("homeassistant.helpers.selector")
     uc_mod = _make_mod("homeassistant.helpers.update_coordinator")
 
-    # Component modules
     _make_mod("homeassistant.components")
     bin_mod = _make_mod("homeassistant.components.binary_sensor")
     btn_mod = _make_mod("homeassistant.components.button")
@@ -58,7 +56,6 @@ def _install_ha_shims() -> None:
     sw_mod = _make_mod("homeassistant.components.switch")
     upd_mod = _make_mod("homeassistant.components.update")
 
-    # --- homeassistant.exceptions ---
     class HomeAssistantError(Exception):
         pass
 
@@ -72,7 +69,6 @@ def _install_ha_shims() -> None:
     exc_mod.ServiceValidationError = ServiceValidationError
     exc_mod.ConfigEntryAuthFailed = ConfigEntryAuthFailed
 
-    # --- homeassistant.const ---
     class EntityCategory(StrEnum):
         CONFIG = "config"
         DIAGNOSTIC = "diagnostic"
@@ -96,7 +92,6 @@ def _install_ha_shims() -> None:
     const_mod.UnitOfTemperature = UnitOfTemperature
     const_mod.UnitOfTime = UnitOfTime
 
-    # --- homeassistant.core ---
     class ServiceCall:
         def __init__(self, domain: str, service: str, data: dict[str, Any]) -> None:
             self.domain = domain
@@ -142,6 +137,9 @@ def _install_ha_shims() -> None:
         def async_get_entry(self, entry_id: str) -> Any | None:
             return self._entries.get(entry_id)
 
+        def async_entries(self, domain: str | None = None) -> list[Any]:
+            return list(self._entries.values())
+
         async def async_forward_entry_setups(
             self, entry: Any, platforms: tuple[str, ...]
         ) -> None:
@@ -169,7 +167,6 @@ def _install_ha_shims() -> None:
     core_mod.ServiceCall = ServiceCall
     core_mod.callback = callback
 
-    # --- homeassistant.config_entries ---
     class ConfigEntry(Generic[_T]):
         def __init__(
             self,
@@ -196,6 +193,11 @@ def _install_ha_shims() -> None:
         def async_on_unload(self, func: Callable[[], None]) -> None:
             self._unload_callbacks.append(func)
 
+    class AbortFlow(Exception):
+        def __init__(self, reason: str) -> None:
+            super().__init__(reason)
+            self.reason = reason
+
     class ConfigFlow:
         def __init_subclass__(cls, domain: str | None = None, **kwargs: Any) -> None:
             super().__init_subclass__(**kwargs)
@@ -219,12 +221,14 @@ def _install_ha_shims() -> None:
             step_id: str,
             data_schema: Any = None,
             errors: dict[str, str] | None = None,
+            description_placeholders: dict[str, str] | None = None,
         ) -> dict[str, Any]:
             return {
                 "type": "form",
                 "step_id": step_id,
                 "data_schema": data_schema,
                 "errors": errors or {},
+                "description_placeholders": description_placeholders or {},
             }
 
         def async_create_entry(
@@ -246,14 +250,15 @@ def _install_ha_shims() -> None:
                 entry.title = title
             if data is not None:
                 entry.data = dict(data)
-            return {"type": "abort", "reason": "reauth_or_reconfigure_successful", "data": entry.data}
-
-    class AbortFlow(Exception):
-        def __init__(self, reason: str) -> None:
-            super().__init__(reason)
-            self.reason = reason
+            return {
+                "type": "abort",
+                "reason": "reauth_or_reconfigure_successful",
+                "data": entry.data,
+            }
 
     class OptionsFlow:
+        config_entry: Any = None
+
         def async_show_form(
             self,
             *,
@@ -273,14 +278,32 @@ def _install_ha_shims() -> None:
         ) -> dict[str, Any]:
             return {"type": "create_entry", "title": title, "data": data}
 
+    class OptionsFlowWithReload(OptionsFlow):
+        pass
+
     ce_mod.ConfigEntry = ConfigEntry
     ce_mod.ConfigFlow = ConfigFlow
     ce_mod.ConfigFlowResult = dict[str, Any]
     ce_mod.OptionsFlow = OptionsFlow
+    ce_mod.OptionsFlowWithReload = OptionsFlowWithReload
     ce_mod.AbortFlow = AbortFlow
 
-    # --- homeassistant.helpers.* ---
+    class _DummyAsyncSession:
+        def __init__(self, cookie_jar: Any = None) -> None:
+            self.cookie_jar = cookie_jar
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    def _create_clientsession(hass: Any, **kwargs: Any) -> Any:
+        factory = getattr(hass, "_session_factory", None)
+        if callable(factory):
+            return factory(**kwargs)
+        return _DummyAsyncSession(cookie_jar=kwargs.get("cookie_jar"))
+
     aiohttp_mod.async_get_clientsession = lambda hass: getattr(hass, "_client_session", None)
+    aiohttp_mod.async_create_clientsession = _create_clientsession
 
     cv_mod.string = lambda v: str(v)
 
@@ -317,7 +340,6 @@ def _install_ha_shims() -> None:
 
     dr_mod.DeviceInfo = DeviceInfo
     dr_mod.async_get = _dr_async_get
-
     ep_mod.AddEntitiesCallback = Callable[[Any], None]
 
     class RestoreEntity:
@@ -331,7 +353,6 @@ def _install_ha_shims() -> None:
 
     rs_mod.RestoreEntity = RestoreEntity
 
-    # Selectors (pass-through callables usable inside voluptuous.Schema)
     class _PassThroughSelector:
         def __init__(self, config: Any = None) -> None:
             self.config = config
@@ -363,7 +384,6 @@ def _install_ha_shims() -> None:
     sel_mod.TextSelectorConfig = lambda **kw: kw
     sel_mod.TextSelectorType = TextSelectorType
 
-    # --- DataUpdateCoordinator & CoordinatorEntity ---
     class DataUpdateCoordinator(Generic[_T]):
         def __init__(
             self,
@@ -401,7 +421,6 @@ def _install_ha_shims() -> None:
     uc_mod.DataUpdateCoordinator = DataUpdateCoordinator
     uc_mod.CoordinatorEntity = CoordinatorEntity
 
-    # --- Component entity descriptions & base classes ---
     @dataclass(frozen=True, kw_only=True)
     class _BaseDesc:
         key: str

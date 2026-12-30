@@ -10,18 +10,18 @@
       },
       "firestar": {
         "title": "Firestar Link Connection",
-        "description": "Enter your Galaxy Firestar Link URL (e.g. https://galaxy.firestar.link/<slug>) or 16-character slug and your Galaxy password.",
+        "description": "Append your 16-character Galaxy slug to {firestar_example} (or paste your full Firestar Link or bare 16-character slug) and enter your Galaxy password.",
         "data": {
-          "firestar_url": "Firestar Link URL or slug",
+          "firestar_url": "Firestar Link URL or 16-character slug",
           "password": "Galaxy password",
           "fallback_mode": "Optional fallback connection"
         }
       },
       "local": {
         "title": "Local LAN Connection",
-        "description": "Connect directly to Galaxy on your home Wi-Fi (galaxy.local or LAN IP on port 8082). Leave password blank if Galaxy local password is not enabled.",
+        "description": "Connect directly to Galaxy on your home Wi-Fi (for example {local_example} or your comma's LAN IPv4 address on port 8082). Note: local LAN connections use unencrypted HTTP; leave password blank if local password auth is not enabled.",
         "data": {
-          "host": "Host or IP address",
+          "host": "Hostname or IPv4 address",
           "port": "Port",
           "password": "Galaxy password (optional on LAN)",
           "fallback_mode": "Optional fallback connection"
@@ -29,7 +29,7 @@
       },
       "tailscale": {
         "title": "Tailscale Connection",
-        "description": "Enter your comma device's literal Tailscale IPv4 address (100.x.y.z) and Galaxy password. Tailscale requires a Galaxy password.",
+        "description": "Enter your comma device's literal Tailscale IPv4 address (100.64.0.0/10) and Galaxy password. Tailscale requires a Galaxy password.",
         "data": {
           "host": "Tailscale IPv4 address",
           "port": "Port",
@@ -41,31 +41,33 @@
         "title": "Fallback Connection",
         "description": "Configure the secondary connection endpoint used automatically if the primary endpoint is unreachable.",
         "data": {
-          "fallback_firestar_url": "Fallback Firestar Link URL or slug",
-          "fallback_host": "Fallback host or IP",
+          "fallback_firestar_url": "Fallback Firestar Link URL or 16-character slug",
+          "fallback_host": "Fallback hostname or IPv4 address",
           "fallback_port": "Fallback port"
         }
       },
       "reauth_confirm": {
         "title": "Reauthenticate StarPilot",
-        "description": "Galaxy rejected the saved credentials. Enter your updated Galaxy password (and Firestar Link URL if re-paired).",
+        "description": "Galaxy rejected the saved credentials. Enter your updated Galaxy password (and updated Firestar Link URL if you re-paired).",
         "data": {
-          "firestar_url": "Firestar Link URL or slug",
+          "firestar_url": "Firestar Link URL or 16-character slug",
           "password": "Galaxy password"
         }
       }
     },
     "error": {
       "cannot_connect": "Unable to reach StarPilot Galaxy. Make sure your comma device is powered on and connected.",
+      "fallback_cannot_connect": "Primary endpoint connected, but the fallback endpoint could not be reached.",
       "invalid_auth": "Invalid Galaxy password or unpaired Firestar Link.",
-      "invalid_firestar_url": "Enter a valid https://galaxy.firestar.link/<slug> URL or 16-character slug.",
-      "invalid_host": "Enter a valid hostname (e.g. galaxy.local) or IP address.",
-      "invalid_tailscale_ip": "Tailscale requires a literal IPv4 address (e.g. 100.x.y.z).",
+      "invalid_firestar_url": "Enter your Firestar Link URL with its 16-character slug, or just the 16-character slug.",
+      "invalid_host": "Enter a valid plain hostname or IPv4 address without scheme, path, or port.",
+      "invalid_tailscale_ip": "Tailscale requires a literal IPv4 address in the 100.64.0.0/10 range.",
+      "already_configured": "Another StarPilot entry is already configured for this device.",
       "unknown": "Unexpected error while connecting to StarPilot."
     },
     "abort": {
       "already_configured": "This StarPilot device is already configured.",
-      "cannot_connect": "Discovered device could not be reached.",
+      "cannot_connect": "Device could not be reached.",
       "reauth_successful": "Reauthentication succeeded.",
       "reconfigure_successful": "Configuration updated."
     }
@@ -98,12 +100,13 @@
     "button": {
       "refresh": { "name": "Refresh now" },
       "check_updates": { "name": "Check for updates" },
-      "clear_destination": { "name": "Clear navigation destination" }
+      "clear_destination": { "name": "Clear navigation destination" },
+      "capture_wide_snapshot": { "name": "Capture parked wide snapshot" }
     },
     "camera": {
-      "wide_snapshot": { "name": "Wide road camera (parked snapshot)" },
-      "narrow_snapshot": { "name": "Narrow road camera (parked snapshot)" },
-      "cabin_snapshot": { "name": "Cabin camera (parked snapshot)" }
+      "wide_snapshot": { "name": "Wide road camera (cached parked snapshot)" },
+      "narrow_snapshot": { "name": "Narrow road camera (cached parked snapshot)" },
+      "cabin_snapshot": { "name": "Cabin camera (cached parked snapshot)" }
     },
     "device_tracker": {
       "location": { "name": "Location" }

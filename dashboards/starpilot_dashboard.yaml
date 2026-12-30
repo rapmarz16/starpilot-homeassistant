@@ -15,7 +15,6 @@ views:
               - entity: binary_sensor.starpilot_online
               - entity: sensor.starpilot_vehicle_state
               - entity: sensor.starpilot_active_connection
-              - entity: sensor.starpilot_last_seen
               - entity: sensor.starpilot_active_driving_model
               - entity: sensor.starpilot_navigation_destination
               - entity: button.starpilot_refresh_now
@@ -73,12 +72,13 @@ views:
               - entity: button.starpilot_check_for_updates
 
           - type: entities
-            title: Sentry Mode
+            title: Sentry Mode & Parked Snapshot
             entities:
               - entity: sensor.starpilot_sentry_events
               - entity: sensor.starpilot_latest_sentry_event
               - entity: switch.starpilot_sentry_motion_alerts
               - entity: switch.starpilot_sentry_battery_alerts
+              - entity: button.starpilot_capture_parked_wide_snapshot
 
           - type: picture-entity
             title: Latest Sentry Photo
@@ -86,9 +86,9 @@ views:
             show_name: false
             show_state: false
 
+          # Displays the last explicitly captured snapshot only; never wakes the parked camera.
           - type: picture-entity
-            title: Wide Road Camera (On-Demand Parked Snapshot)
-            entity: camera.starpilot_wide_road_camera_parked_snapshot
-            camera_view: auto
+            title: Last Captured Wide Snapshot
+            entity: camera.starpilot_wide_road_camera_cached_parked_snapshot
             show_name: false
             show_state: false

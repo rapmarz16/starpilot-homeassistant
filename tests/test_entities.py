@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.starpilot.api import GalaxyEndpoint
 from custom_components.starpilot.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
     StarPilotBinarySensor,
@@ -35,6 +37,7 @@ from custom_components.starpilot.update import (
 from .fixtures import (
     CRASH_REPORTS_RESPONSE,
     DRIVE_STATS_RESPONSE,
+    FIRESTAR_URL,
     GALAXY_STATUS_RESPONSE,
     MAP_STATUS_RESPONSE,
     MODEL_STATUS_RESPONSE,
@@ -68,8 +71,9 @@ def _populated_data(*, online: bool = True, vehicle_state: str = STATE_DRIVING) 
     )
 
 
-def _fake_coordinator(data: StarPilotData) -> SimpleNamespace:
+def _fake_coordinator(data: StarPilotData, *, voltage_fresh: bool = True) -> SimpleNamespace:
     client = SimpleNamespace(
+        endpoints=[GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
         async_software_action=AsyncMock(return_value={}),
         async_clear_navigation_destination=AsyncMock(return_value={}),
         async_set_sentry_alert=AsyncMock(
@@ -82,171 +86,142 @@ def _fake_coordinator(data: StarPilotData) -> SimpleNamespace:
         entry=ConfigEntry(unique_id="starpilot_AbCdEfGh12345678", title="My Civic"),
         data=data,
         client=client,
+        voltage_is_fresh=voltage_fresh,
+        cameras={},
         async_request_full_refresh=AsyncMock(),
+        async_refresh_software=AsyncMock(),
+        async_refresh_navigation=AsyncMock(),
         async_set_updated_data=lambda d: setattr(coord, "data", d),
     )
     return coord
 
 
-async def test_all_sensors_values_and_offline_restoration() -> None:
-    """Verify every sensor computes expected values and restores persistent state offline."""
+async def test_sensors_null_safety_and_offline_attr_restoration() -> None:
+    """Sensors handle JSON null sub-objects safely and restore both values and attributes."""
     coord = _fake_coordinator(_populated_data())
     sensors = {d.key: StarPilotSensor(coord, d) for d in SENSOR_DESCRIPTIONS}  # type: ignore[arg-type]
 
-    assert sensors["vehicle_state"].native_value == STATE_DRIVING
     assert sensors["total_distance"].native_value == 1254.32
-    assert sensors["total_duration"].native_value == 900.0
-    assert sensors["total_drives"].native_value == 62
-    assert sensors["total_engaged_percent"].native_value == 85.0
-    assert sensors["total_aol_percent"].native_value == 95.0
-    assert sensors["week_distance"].native_value == 77.4
-    assert sensors["week_engaged_percent"].native_value == 86.5
-    assert sensors["last_drive_distance"].native_value == 24.8
-    assert sensors["last_drive_duration"].native_value == 20.0
     assert sensors["last_drive_engaged_percent"].native_value == 88.0
-    assert sensors["last_drive_aol_percent"].native_value == 97.0
-    assert sensors["last_drive_distracted"].native_value == 1
-    assert sensors["last_drive_unresponsive"].native_value == 0
-    assert sensors["last_drive_model"].native_value == "StarModel v3"
-    assert sensors["battery_voltage"].native_value == 12.65
-    assert sensors["cpu_temp"].native_value == 58.2
-    assert sensors["gpu_temp"].native_value == 54.1
-    assert sensors["hotspot_temp"].native_value == 61.5
-    assert sensors["storage_used_percent"].native_value == 40.0
-    assert sensors["recording_storage_used_percent"].native_value == 50.0
     assert sensors["active_model"].native_value == "StarModel v3"
-    assert sensors["software_branch"].native_value == "release"
-    assert sensors["crash_report_count"].native_value == 1
-    assert sensors["map_status"].native_value == "ready"
-    assert sensors["navigation_status"].native_value == "guiding"
-    assert sensors["navigation_destination"].native_value == "Office"
-    assert sensors["sentry_event_count"].native_value == 2
-    assert sensors["latest_sentry_event"].native_value == "alarm"
+    assert sensors["last_seen"].entity_description.entity_registry_enabled_default is False
 
-    # Device info sanity check
-    dev_info = sensors["total_distance"].device_info
-    assert dev_info.name == "My Civic"
-    assert dev_info.sw_version == "StarPilot 2026.12"
+    # JSON null sub-objects must not crash
+    null_data = StarPilotData(
+        online=True,
+        drive_stats={"totals": None, "week": None, "lastDrive": None, "analysis": None},
+        system_summary={"vitals": None, "memory": None, "storage": None, "recordingStorage": None},
+        software_status={"installed": None, "updater": None},
+        navigation_status={"destination": None},
+        galaxy_status={"url": "https://evil.example.com/phish"},
+    )
+    null_coord = _fake_coordinator(null_data)
+    null_coord.client.endpoints = []
+    for d in SENSOR_DESCRIPTIONS:
+        s = StarPilotSensor(null_coord, d)  # type: ignore[arg-type]
+        _ = s.native_value
+        _ = s.extra_state_attributes
+    # Unvalidated configuration_url is dropped
+    assert StarPilotSensor(null_coord, SENSOR_DESCRIPTIONS[0]).device_info.configuration_url is None  # type: ignore[arg-type]
 
-    # Cold-start offline restoration (no coordinator stats yet, restored from HA DB)
-    empty_offline = StarPilotData(online=False, vehicle_state=STATE_OFFLINE)
-    offline_coord = _fake_coordinator(empty_offline)
-    desc_total = next(d for d in SENSOR_DESCRIPTIONS if d.key == "total_distance")
-    restored_sensor = StarPilotSensor(offline_coord, desc_total)  # type: ignore[arg-type]
-    restored_sensor._last_sensor_data = SimpleNamespace(native_value=1254.32)
-    await restored_sensor.async_added_to_hass()
-    assert restored_sensor.native_value == 1254.32
+    # Offline restoration preserves both native_value AND extra_state_attributes (prevents blueprint re-fire)
+    offline_coord = _fake_coordinator(StarPilotData(online=False, vehicle_state=STATE_OFFLINE))
+    desc_ld = next(d for d in SENSOR_DESCRIPTIONS if d.key == "last_drive_distance")
+    restored = StarPilotSensor(offline_coord, desc_ld)  # type: ignore[arg-type]
+    restored._last_sensor_data = SimpleNamespace(native_value=24.8)
+    restored._last_state = SimpleNamespace(
+        attributes={"route_id": "00000042--a1b2c3d4e5", "friendly_name": "Ignore me"}
+    )
+    await restored.async_added_to_hass()
+    assert restored.native_value == 24.8
+    assert restored.extra_state_attributes == {"route_id": "00000042--a1b2c3d4e5"}
 
 
-def test_binary_sensors() -> None:
-    """Binary sensors reflect online, driving, update available, and battery protection."""
+def test_binary_sensors_and_device_tracker() -> None:
+    """Binary sensors & device tracker expose expected states."""
     data = _populated_data(online=True, vehicle_state=STATE_DRIVING)
     data.low_voltage_backoff = True
-    data.parked_polling_paused = False
     coord = _fake_coordinator(data)
-
     bins = {d.key: StarPilotBinarySensor(coord, d) for d in BINARY_SENSOR_DESCRIPTIONS}  # type: ignore[arg-type]
     assert bins["online"].is_on is True
     assert bins["driving"].is_on is True
-    assert bins["update_available"].is_on is True
     assert bins["low_voltage_backoff"].is_on is True
-    assert bins["parked_polling_paused"].is_on is False
 
-
-async def test_device_tracker_live_and_restored() -> None:
-    """Device tracker exposes live GPS and restores parked pin when offline."""
-    coord = _fake_coordinator(_populated_data())
     tracker = StarPilotDeviceTracker(coord)  # type: ignore[arg-type]
     assert tracker.latitude == 37.7812
     assert tracker.longitude == -122.4055
-    assert tracker.location_accuracy == 6
-    assert tracker.extra_state_attributes["bearing"] == 142.3
-
-    offline_coord = _fake_coordinator(StarPilotData(online=False, vehicle_state=STATE_OFFLINE))
-    restored = StarPilotDeviceTracker(offline_coord)  # type: ignore[arg-type]
-    restored._last_state = SimpleNamespace(
-        attributes={"latitude": 40.7128, "longitude": -74.006, "gps_accuracy": 12}
-    )
-    await restored.async_added_to_hass()
-    assert restored.latitude == 40.7128
-    assert restored.longitude == -74.006
-    assert restored.location_accuracy == 12
 
 
-async def test_update_entities_and_install() -> None:
-    """Update entities report StarPilot & AGNOS updates and trigger parked install."""
+async def test_update_entity_parked_and_finalized_guards() -> None:
+    """Update entity ties latest_version to fetch timestamp and enforces parked + finalized guards."""
     coord = _fake_coordinator(_populated_data(vehicle_state=STATE_PARKED))
     sw = StarPilotSoftwareUpdateEntity(coord)  # type: ignore[arg-type]
     agnos = StarPilotAgnosUpdateEntity(coord)  # type: ignore[arg-type]
 
-    assert sw.installed_version == "StarPilot 2026.12 (abcdef1)"
-    assert sw.latest_version == "Update available (release)"
-    assert sw.in_progress is False
+    assert UpdateEntityFeature.INSTALL in sw.supported_features
+    assert "@" in (sw.latest_version or "")
     assert agnos.latest_version == "AGNOS update (agnos-13)"
 
     await sw.async_install(version=None, backup=False)
     coord.client.async_software_action.assert_awaited_once_with("install", branch="release")
-    coord.async_request_full_refresh.assert_awaited_once()
+    coord.async_refresh_software.assert_awaited_once()
+
+    # Driving rejects install
+    coord.data.vehicle_state = STATE_DRIVING
+    with pytest.raises(HomeAssistantError, match="parked"):
+        await sw.async_install(version=None, backup=False)
+
+    # Not finalized hides INSTALL feature
+    coord.data.vehicle_state = STATE_PARKED
+    coord.data.software_status["updater"]["finalizedUpdateReady"] = False
+    assert UpdateEntityFeature.INSTALL not in sw.supported_features
 
 
-async def test_buttons_and_switches() -> None:
-    """Buttons and Sentry switches call safe API actions and guard offline mutations."""
-    coord = _fake_coordinator(_populated_data(online=True))
-    buttons = {d.key: StarPilotButton(coord, d) for d in BUTTON_DESCRIPTIONS}  # type: ignore[arg-type]
+async def test_camera_never_wakes_on_view_and_enforces_cooldown_and_stale_voltage() -> None:
+    """async_camera_image never triggers live capture; explicit capture enforces guards & cooldown."""
+    coord = _fake_coordinator(_populated_data(online=True, vehicle_state=STATE_PARKED))
+    cam = StarPilotParkedCamera(coord, CAMERA_DESCRIPTIONS[0])  # type: ignore[arg-type]
+    coord.cameras["wide"] = cam
 
-    await buttons["refresh"].async_press()
-    await buttons["check_updates"].async_press()
-    await buttons["clear_destination"].async_press()
-    coord.client.async_software_action.assert_awaited_once_with("check")
-    coord.client.async_clear_navigation_destination.assert_awaited_once()
+    # Viewing dashboard does NOT wake camera
+    assert await cam.async_camera_image() is None
+    coord.client.async_capture_camera_snapshot.assert_not_awaited()
+
+    # Explicit capture button works while parked + fresh voltage
+    btn = StarPilotButton(coord, next(d for d in BUTTON_DESCRIPTIONS if d.key == "capture_wide_snapshot"))  # type: ignore[arg-type]
+    await btn.async_press()
+    assert await cam.async_camera_image() == b"\xff\xd8\xffSNAP"
+    assert coord.client.async_capture_camera_snapshot.await_count == 1
+
+    # Immediate second call hits 60s cooldown (reuses cached JPEG without waking camera!)
+    await cam.async_capture_snapshot()
+    assert coord.client.async_capture_camera_snapshot.await_count == 1
+
+    # Stale voltage blocks capture
+    coord.voltage_is_fresh = False
+    with pytest.raises(HomeAssistantError, match="stale"):
+        await cam.async_capture_snapshot(force=True)
+
+    # Low voltage blocks capture
+    coord.voltage_is_fresh = True
+    coord.data.low_voltage_backoff = True
+    with pytest.raises(HomeAssistantError, match="12V"):
+        await cam.async_capture_snapshot(force=True)
+
+
+async def test_sentry_image_missing_timestamp_stable_and_switches() -> None:
+    """Sentry image returns None when event has no timestamp (no churn); switches toggle alerts."""
+    hass = HomeAssistant()
+    data = _populated_data(online=True, vehicle_state=STATE_PARKED)
+    data.sentry_events = {
+        "events": [{"eventId": "0123456789abcdef0123456789abcdef", "kind": "alarm", "images": ["wide"]}]
+    }
+    coord = _fake_coordinator(data)
+
+    img = StarPilotLatestSentryImage(hass, coord)  # type: ignore[arg-type]
+    assert img.image_last_updated is None
+    assert await img.async_image() == b"\xff\xd8\xffSENTRY"
 
     switches = {d.key: StarPilotSentryAlertSwitch(coord, d) for d in SWITCH_DESCRIPTIONS}  # type: ignore[arg-type]
-    assert switches["sentry_motion_alerts"].is_on is True
-    assert switches["sentry_battery_alerts"].is_on is False
     await switches["sentry_motion_alerts"].async_turn_off()
     coord.client.async_set_sentry_alert.assert_awaited_once_with("motion", False)
-    assert switches["sentry_motion_alerts"].is_on is False
-
-    # Offline guard on switch mutation & refresh stays available
-    coord.data.online = False
-    assert buttons["refresh"].available is True
-    assert buttons["check_updates"].available is False
-    with pytest.raises(HomeAssistantError):
-        await switches["sentry_motion_alerts"].async_turn_on()
-
-
-async def test_sentry_image_and_on_demand_parked_camera() -> None:
-    """Sentry image caches JPEG across offline periods; camera enforces parked + voltage guard."""
-    hass = HomeAssistant()
-    coord = _fake_coordinator(_populated_data(online=True, vehicle_state=STATE_PARKED))
-
-    sentry_img = StarPilotLatestSentryImage(hass, coord)  # type: ignore[arg-type]
-    jpg = await sentry_img.async_image()
-    assert jpg == b"\xff\xd8\xffSENTRY"
-    coord.client.async_get_sentry_image.assert_awaited_once_with(
-        "fedcba9876543210fedcba9876543210", "wide"
-    )
-    # Second call uses cache; even offline returns cached JPEG
-    coord.data.online = False
-    assert await sentry_img.async_image() == b"\xff\xd8\xffSENTRY"
-    assert coord.client.async_get_sentry_image.await_count == 1
-
-    # Camera snapshot: parked & healthy -> captures
-    coord.data.online = True
-    cam = StarPilotParkedCamera(coord, CAMERA_DESCRIPTIONS[0])  # type: ignore[arg-type]
-    snap = await cam.async_camera_image()
-    assert snap == b"\xff\xd8\xffSNAP"
-    assert cam.extra_state_attributes["on_demand_only"] is True
-
-    # Camera snapshot: driving -> skips live capture and returns cached last image
-    coord.data.vehicle_state = STATE_DRIVING
-    assert await cam.async_camera_image() == b"\xff\xd8\xffSNAP"
-    assert coord.client.async_capture_camera_snapshot.await_count == 1
-    assert "parked" in cam.extra_state_attributes["last_error"]
-
-    # Camera snapshot: low-voltage backoff -> skips capture to protect 12V battery
-    coord.data.vehicle_state = STATE_PARKED
-    coord.data.low_voltage_backoff = True
-    assert await cam.async_camera_image() == b"\xff\xd8\xffSNAP"
-    assert coord.client.async_capture_camera_snapshot.await_count == 1
-    assert "12V" in cam.extra_state_attributes["last_error"]

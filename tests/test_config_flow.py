@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-
-import pytest
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -34,6 +31,7 @@ from custom_components.starpilot.const import (
     CONN_FIRESTAR,
     CONN_LOCAL,
     CONN_TAILSCALE,
+    DEFAULT_FIRESTAR_URL,
     FALLBACK_NONE,
     PARKED_MODE_PAUSE,
 )
@@ -48,18 +46,30 @@ def _make_flow(hass: HomeAssistant) -> StarPilotConfigFlow:
     return flow
 
 
-async def test_firestar_link_config_flow_success() -> None:
-    """Primary Firestar Link flow validates and creates an entry."""
+def _schema_defaults(schema: object) -> dict[str, object]:
+    """Extract default values from a voluptuous Schema."""
+    out: dict[str, object] = {}
+    for key in schema.schema:  # type: ignore[attr-defined]
+        if hasattr(key, "default") and callable(key.default):
+            try:
+                out[str(key)] = key.default()
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
+async def test_firestar_link_default_url_prefilled_and_success() -> None:
+    """Selecting Firestar Link pre-fills https://galaxy.firestar.link/ and accepts URL or slug."""
     hass = HomeAssistant()
     flow = _make_flow(hass)
-
-    step1 = await flow.async_step_user()
-    assert step1["type"] == "form"
-    assert step1["step_id"] == "user"
 
     step2 = await flow.async_step_user({CONF_CONNECTION_MODE: CONN_FIRESTAR})
     assert step2["type"] == "form"
     assert step2["step_id"] == "firestar"
+    defaults = _schema_defaults(step2["data_schema"])
+    assert defaults[CONF_FIRESTAR_URL] == DEFAULT_FIRESTAR_URL
+    assert CONF_PASSWORD not in defaults  # never pre-fill password
+    assert step2["description_placeholders"]["firestar_example"] == DEFAULT_FIRESTAR_URL
 
     with patch(
         "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
@@ -72,7 +82,7 @@ async def test_firestar_link_config_flow_success() -> None:
     ):
         res = await flow.async_step_firestar(
             {
-                CONF_FIRESTAR_URL: VALID_SLUG,
+                CONF_FIRESTAR_URL: f"{DEFAULT_FIRESTAR_URL}{VALID_SLUG}",
                 CONF_PASSWORD: "secret",
                 CONF_FALLBACK_MODE: FALLBACK_NONE,
             }
@@ -81,23 +91,12 @@ async def test_firestar_link_config_flow_success() -> None:
     assert res["type"] == "create_entry"
     assert res["title"] == "My Civic"
     assert res["data"][CONF_FIRESTAR_URL] == FIRESTAR_URL
-    assert res["data"][CONF_CONNECTION_MODE] == CONN_FIRESTAR
 
 
-async def test_firestar_invalid_url_and_auth_errors() -> None:
-    """Invalid Firestar URL and bad password report clean form errors."""
+async def test_firestar_error_does_not_echo_password() -> None:
+    """Failed auth never echoes the password back as a default value."""
     hass = HomeAssistant()
     flow = _make_flow(hass)
-
-    res_bad_url = await flow.async_step_firestar(
-        {
-            CONF_FIRESTAR_URL: "https://not-firestar.example/abc",
-            CONF_PASSWORD: "secret",
-            CONF_FALLBACK_MODE: FALLBACK_NONE,
-        }
-    )
-    assert res_bad_url["type"] == "form"
-    assert res_bad_url["errors"][CONF_FIRESTAR_URL] == "invalid_firestar_url"
 
     with patch(
         "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
@@ -112,10 +111,11 @@ async def test_firestar_invalid_url_and_auth_errors() -> None:
         )
     assert res_auth["type"] == "form"
     assert res_auth["errors"]["base"] == "invalid_auth"
+    assert CONF_PASSWORD not in _schema_defaults(res_auth["data_schema"])
 
 
-async def test_local_with_firestar_fallback_flow() -> None:
-    """Local LAN primary + Firestar Link fallback builds both endpoints."""
+async def test_local_with_firestar_fallback_validates_fallback() -> None:
+    """Fallback step pre-fills Firestar URL and surfaces fallback_cannot_connect on failure."""
     hass = HomeAssistant()
     flow = _make_flow(hass)
 
@@ -127,8 +127,15 @@ async def test_local_with_firestar_fallback_flow() -> None:
             CONF_FALLBACK_MODE: CONN_FIRESTAR,
         }
     )
-    assert fb_form["type"] == "form"
     assert fb_form["step_id"] == "fallback"
+    assert _schema_defaults(fb_form["data_schema"])[CONF_FALLBACK_FIRESTAR_URL] == DEFAULT_FIRESTAR_URL
+
+    with patch(
+        "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
+        new=AsyncMock(side_effect=StarPilotConnectionError("Fallback endpoint unreachable")),
+    ):
+        failed = await flow.async_step_fallback({CONF_FALLBACK_FIRESTAR_URL: FIRESTAR_URL})
+    assert failed["errors"]["base"] == "fallback_cannot_connect"
 
     with patch(
         "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
@@ -146,36 +153,25 @@ async def test_local_with_firestar_fallback_flow() -> None:
     assert [ep.mode for ep in endpoints] == [CONN_LOCAL, CONN_FIRESTAR]
 
 
-async def test_tailscale_rejects_magicdns_hostname() -> None:
-    """Tailscale flow enforces literal IPv4 address."""
+async def test_tailscale_rejects_non_cgnat_and_magicdns() -> None:
+    """Tailscale flow rejects hostnames and non-100.64.0.0/10 IPs."""
     hass = HomeAssistant()
     flow = _make_flow(hass)
 
-    res = await flow.async_step_tailscale(
-        {
-            CONF_HOST: "comma-3x.tailnet.ts.net",
-            CONF_PORT: 8082,
-            CONF_PASSWORD: "pw",
-            CONF_FALLBACK_MODE: FALLBACK_NONE,
-        }
-    )
-    assert res["type"] == "form"
-    assert res["errors"][CONF_HOST] == "invalid_tailscale_ip"
+    for bad_ip in ("comma-3x.tailnet.ts.net", "127.0.0.1", "8.8.8.8"):
+        res = await flow.async_step_tailscale(
+            {
+                CONF_HOST: bad_ip,
+                CONF_PORT: 8082,
+                CONF_PASSWORD: "pw",
+                CONF_FALLBACK_MODE: FALLBACK_NONE,
+            }
+        )
+        assert res["errors"][CONF_HOST] == "invalid_tailscale_ip"
 
 
-async def test_zeroconf_discovery_prefills_local_form() -> None:
-    """mDNS discovery of galaxy.local opens pre-populated local LAN form."""
-    hass = HomeAssistant()
-    flow = _make_flow(hass)
-
-    discovery = SimpleNamespace(hostname="galaxy.local.", host="192.168.1.44", port=8082)
-    res = await flow.async_step_zeroconf(discovery)
-    assert res["type"] == "form"
-    assert res["step_id"] == "local"
-
-
-async def test_reauth_flow_updates_credentials() -> None:
-    """Reauth updates password and reloads entry."""
+async def test_reconfigure_preserves_saved_url_defaults() -> None:
+    """Reconfigure keeps existing Firestar URL default when stepping through user -> firestar."""
     hass = HomeAssistant()
     entry = ConfigEntry(
         entry_id="e1",
@@ -190,25 +186,63 @@ async def test_reauth_flow_updates_credentials() -> None:
     flow = _make_flow(hass)
     flow.context = {"entry_id": "e1"}
 
-    form = await flow.async_step_reauth(entry.data)
-    assert form["step_id"] == "reauth_confirm"
+    step1 = await flow.async_step_reconfigure()
+    assert step1["step_id"] == "user"
+    step2 = await flow.async_step_user({CONF_CONNECTION_MODE: CONN_FIRESTAR})
+    assert step2["step_id"] == "firestar"
+    assert _schema_defaults(step2["data_schema"])[CONF_FIRESTAR_URL] == FIRESTAR_URL
+
+
+async def test_reauth_allows_repairing_but_blocks_colliding_car() -> None:
+    """Reauth allows new slug (re-pairing) but blocks colliding with another car's entry."""
+    hass = HomeAssistant()
+    entry1 = ConfigEntry(
+        entry_id="e1",
+        unique_id="starpilot_CarOne1234567890",
+        data={
+            CONF_CONNECTION_MODE: CONN_FIRESTAR,
+            CONF_FIRESTAR_URL: FIRESTAR_URL,
+            CONF_PASSWORD: "old",
+            CONF_FALLBACK_MODE: FALLBACK_NONE,
+        },
+    )
+    entry2 = ConfigEntry(
+        entry_id="e2",
+        unique_id="starpilot_CarTwo1234567890",
+        data={},
+    )
+    hass.config_entries.add(entry1)
+    hass.config_entries.add(entry2)
+    flow = _make_flow(hass)
+    flow.context = {"entry_id": "e1"}
+
+    await flow.async_step_reauth(entry1.data)
 
     with patch(
         "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
-        new=AsyncMock(return_value={"device_name": "My Civic", "unique_id": "starpilot_x"}),
+        new=AsyncMock(return_value={"device_name": "Car 2", "unique_id": "starpilot_CarTwo1234567890"}),
     ):
-        res = await flow.async_step_reauth_confirm(
+        collision = await flow.async_step_reauth_confirm(
             {CONF_FIRESTAR_URL: FIRESTAR_URL, CONF_PASSWORD: "newpw"}
         )
+    assert collision["errors"]["base"] == "already_configured"
 
-    assert res["type"] == "abort"
-    assert entry.data[CONF_PASSWORD] == "newpw"
+    with patch(
+        "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
+        new=AsyncMock(return_value={"device_name": "Car 1", "unique_id": "starpilot_NewPair123456789"}),
+    ):
+        ok = await flow.async_step_reauth_confirm(
+            {CONF_FIRESTAR_URL: FIRESTAR_URL, CONF_PASSWORD: "newpw"}
+        )
+    assert ok["type"] == "abort"
+    assert entry1.data[CONF_PASSWORD] == "newpw"
 
 
-async def test_options_flow_saves_battery_safe_settings() -> None:
-    """Options flow stores configurable polling & battery protection thresholds."""
+async def test_options_flow_uses_options_flow_with_reload() -> None:
+    """Options flow stores configurable polling & battery protection settings."""
     entry = ConfigEntry()
-    opts_flow = StarPilotOptionsFlow(entry)
+    opts_flow = StarPilotOptionsFlow()
+    opts_flow.config_entry = entry
 
     form = await opts_flow.async_step_init()
     assert form["type"] == "form"

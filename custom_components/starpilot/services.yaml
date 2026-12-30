@@ -4,7 +4,7 @@ send_destination:
   fields:
     device_id:
       name: StarPilot device
-      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      description: Target StarPilot device (required when more than one StarPilot device is configured).
       required: false
       selector:
         device:
@@ -52,7 +52,7 @@ clear_destination:
   fields:
     device_id:
       name: StarPilot device
-      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      description: Target StarPilot device (required when more than one StarPilot device is configured).
       required: false
       selector:
         device:
@@ -64,7 +64,7 @@ check_updates:
   fields:
     device_id:
       name: StarPilot device
-      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      description: Target StarPilot device (required when more than one StarPilot device is configured).
       required: false
       selector:
         device:
@@ -76,8 +76,31 @@ refresh:
   fields:
     device_id:
       name: StarPilot device
-      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      description: Target StarPilot device (required when more than one StarPilot device is configured).
       required: false
       selector:
         device:
           integration: starpilot
+
+capture_snapshot:
+  name: Capture parked camera snapshot
+  description: Explicitly capture one fresh parked snapshot from a StarPilot camera (rate-limited and blocked when driving or at low 12V battery).
+  fields:
+    device_id:
+      name: StarPilot device
+      description: Target StarPilot device (required when more than one StarPilot device is configured).
+      required: false
+      selector:
+        device:
+          integration: starpilot
+    camera:
+      name: Camera
+      description: Which comma camera to capture.
+      required: false
+      default: wide
+      selector:
+        select:
+          options:
+            - wide
+            - narrow
+            - cabin

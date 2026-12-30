@@ -14,6 +14,7 @@ CONN_LOCAL: Final = "local_lan"
 CONN_TAILSCALE: Final = "tailscale"
 
 FIRESTAR_BASE_ORIGIN: Final = "https://galaxy.firestar.link"
+DEFAULT_FIRESTAR_URL: Final = "https://galaxy.firestar.link/"
 DEFAULT_LOCAL_PORT: Final = 8082
 DEFAULT_LOCAL_HOST: Final = "galaxy.local"
 
@@ -56,15 +57,26 @@ DEFAULT_OFFLINE_SCAN_INTERVAL: Final = 120
 DEFAULT_LOW_VOLTAGE_THRESHOLD: Final = 12.0
 DEFAULT_ENABLE_SENTRY_POLLING: Final = True
 
+# Battery protection & reliability guardrails
+PAUSE_VOLTAGE_CHECK_INTERVAL: Final = 1800  # 30 min slow 12V safety check in pause mode
+LOW_VOLTAGE_MIN_INTERVAL: Final = 1800  # At least 30 min between polls during low-12V backoff
+STALE_VOLTAGE_MAX_AGE: Final = 3600  # Block camera snapshots if 12V reading is older than 60 min
+MAX_POST_DRIVE_RETRIES: Final = 5  # Bounded drive_stats retries while analysis runs
+TICK_DEADLINE_SECONDS: Final = 25.0  # Overall time cap for one coordinator tick
+PRIMARY_FAILBACK_INTERVAL: Final = 600.0  # Retry primary endpoint every 10 min after failover
+CAMERA_CAPTURE_COOLDOWN: Final = 60.0  # Minimum seconds between parked camera captures
+MAX_IMAGE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JPEG responses
+
 # Request timeouts (seconds)
 DEFAULT_REQUEST_TIMEOUT: Final = 8
 CAMERA_REQUEST_TIMEOUT: Final = 30
 
-# Device states from /api/device/state + offline synthesis
+# Device states from /api/device/state + offline/unknown synthesis
 STATE_DRIVING: Final = "driving"
 STATE_STANDBY: Final = "standby"
 STATE_PARKED: Final = "parked"
 STATE_OFFLINE: Final = "offline"
+STATE_UNKNOWN: Final = "unknown"
 
 # Supported cameras in /api/cameras/snapshot
 CAMERAS: Final[tuple[str, ...]] = ("wide", "narrow", "cabin")
@@ -74,12 +86,14 @@ SERVICE_SEND_DESTINATION: Final = "send_destination"
 SERVICE_CLEAR_DESTINATION: Final = "clear_destination"
 SERVICE_CHECK_UPDATES: Final = "check_updates"
 SERVICE_REFRESH: Final = "refresh"
+SERVICE_CAPTURE_SNAPSHOT: Final = "capture_snapshot"
 
 ATTR_DEVICE_ID: Final = "device_id"
 ATTR_NAME: Final = "name"
 ATTR_LATITUDE: Final = "latitude"
 ATTR_LONGITUDE: Final = "longitude"
 ATTR_ADDRESS: Final = "address"
+ATTR_CAMERA: Final = "camera"
 
 # Platforms
 PLATFORMS: Final[tuple[str, ...]] = (

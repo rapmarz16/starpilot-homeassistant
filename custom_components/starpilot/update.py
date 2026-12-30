@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
@@ -11,8 +12,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import StarPilotConfigEntry
 from .api import StarPilotError
+from .const import STATE_PARKED
 from .coordinator import StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
+
+
+def _subdict(parent: Any, key: str) -> dict[str, Any]:
+    if isinstance(parent, dict):
+        val = parent.get(key)
+        if isinstance(val, dict):
+            return val
+    return {}
 
 
 async def async_setup_entry(
@@ -35,12 +45,19 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
 
     _attr_translation_key = "starpilot_software"
     _attr_title = "StarPilot"
-    _attr_supported_features = (
-        UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
-    )
 
     def __init__(self, coordinator: StarPilotDataUpdateCoordinator) -> None:
         super().__init__(coordinator, "update_software")
+
+    @property
+    def supported_features(self) -> UpdateEntityFeature:
+        """Offer INSTALL only when StarPilot has finalized an update ready to install."""
+        features = UpdateEntityFeature.PROGRESS
+        data = self.coordinator.data
+        updater = _subdict(data.software_status if data else None, "updater")
+        if updater.get("finalizedUpdateReady"):
+            features |= UpdateEntityFeature.INSTALL
+        return features
 
     @property
     def installed_version(self) -> str | None:
@@ -48,7 +65,7 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
         data = self.coordinator.data
         if data is None:
             return None
-        installed = data.software_status.get("installed", {})
+        installed = _subdict(data.software_status, "installed")
         version = installed.get("displayVersion") or installed.get("version")
         commit = installed.get("commit")
         if version and isinstance(commit, str) and commit:
@@ -57,19 +74,24 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
 
     @property
     def latest_version(self) -> str | None:
-        """Return latest available version label when an update is available."""
+        """Return a version token tied to fetch time/branch so skipping doesn't hide later updates."""
         data = self.coordinator.data
         if data is None:
             return None
-        updater = data.software_status.get("updater", {})
+        updater = _subdict(data.software_status, "updater")
         installed = self.installed_version
-        has_update = bool(
-            updater.get("finalizedUpdateReady") or updater.get("targetChangeFound")
-        )
-        if not has_update:
+        ready = bool(updater.get("finalizedUpdateReady"))
+        found = bool(updater.get("targetChangeFound"))
+        if not (ready or found):
             return installed
+
         target = updater.get("targetBranch") or "update"
-        return f"Update available ({target})"
+        fetch_ts = updater.get("lastFetchAt") or updater.get("lastCheckedAt")
+        stamp = ""
+        if isinstance(fetch_ts, (int, float)) and fetch_ts > 0:
+            stamp = f" @{datetime.fromtimestamp(fetch_ts, timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        status_label = "Ready" if ready else "Available"
+        return f"{status_label} ({target}{stamp})"
 
     @property
     def in_progress(self) -> bool | int:
@@ -77,8 +99,8 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
         data = self.coordinator.data
         if data is None:
             return False
-        fast = data.software_status.get("updater", {}).get("fast")
-        if isinstance(fast, dict):
+        fast = _subdict(_subdict(data.software_status, "updater"), "fast")
+        if fast:
             stage = fast.get("stage")
             if stage in (
                 "preparing",
@@ -102,8 +124,8 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
         data = self.coordinator.data
         if data is None or not data.software_status:
             return {}
-        updater = data.software_status.get("updater", {})
-        installed = data.software_status.get("installed", {})
+        updater = _subdict(data.software_status, "updater")
+        installed = _subdict(data.software_status, "installed")
         return {
             "branch": installed.get("branch"),
             "target_branch": updater.get("targetBranch"),
@@ -118,8 +140,18 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
     ) -> None:
         """Trigger a parked StarPilot software update via Galaxy."""
         data = self.coordinator.data
-        updater = data.software_status.get("updater", {}) if data else {}
-        installed = data.software_status.get("installed", {}) if data else {}
+        if data is None or not data.online:
+            raise HomeAssistantError("StarPilot device is offline")
+        if data.vehicle_state != STATE_PARKED:
+            raise HomeAssistantError(
+                f"StarPilot updates require the vehicle to be parked (currently {data.vehicle_state})"
+            )
+        updater = _subdict(data.software_status, "updater")
+        if not updater.get("finalizedUpdateReady"):
+            raise HomeAssistantError(
+                "Update is not finalized for install yet; wait for download or press Check for updates"
+            )
+        installed = _subdict(data.software_status, "installed")
         branch = updater.get("targetBranch") or installed.get("branch")
         if not branch:
             raise HomeAssistantError(
@@ -131,7 +163,7 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
             )
         except StarPilotError as err:
             raise HomeAssistantError(f"Failed to start StarPilot update: {err}") from err
-        await self.coordinator.async_request_full_refresh()
+        await self.coordinator.async_refresh_software()
 
 
 class StarPilotAgnosUpdateEntity(StarPilotEntity, UpdateEntity):
@@ -145,7 +177,6 @@ class StarPilotAgnosUpdateEntity(StarPilotEntity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        """Return installed AGNOS label."""
         data = self.coordinator.data
         if data is None or not data.software_status:
             return None
@@ -153,12 +184,11 @@ class StarPilotAgnosUpdateEntity(StarPilotEntity, UpdateEntity):
 
     @property
     def latest_version(self) -> str | None:
-        """Return pending AGNOS branch when an OS update is required."""
         data = self.coordinator.data
         if data is None or not data.software_status:
             return None
-        os_update = data.software_status.get("updater", {}).get("osUpdate", {})
-        if isinstance(os_update, dict) and os_update.get("required"):
+        os_update = _subdict(_subdict(data.software_status, "updater"), "osUpdate")
+        if os_update.get("required"):
             branch = os_update.get("branch") or "new release"
             return f"AGNOS update ({branch})"
         return "Current"

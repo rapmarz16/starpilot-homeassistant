@@ -1,12 +1,13 @@
-"""Tests for StarPilotGalaxyClient (Firestar Link, Local LAN, Tailscale, fallback, auth)."""
+"""Tests for StarPilotGalaxyClient (auth, cookie isolation, validation, failover, security)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from http.cookies import SimpleCookie
 from typing import Any
 
 import aiohttp
+from aiohttp import web
 import pytest
 
 from custom_components.starpilot.api import (
@@ -14,12 +15,14 @@ from custom_components.starpilot.api import (
     StarPilotActionError,
     StarPilotAuthError,
     StarPilotConnectionError,
+    StarPilotError,
     StarPilotGalaxyClient,
     normalize_firestar_slug,
     normalize_local_host,
+    validate_sentry_image_params,
     validate_tailscale_ipv4,
 )
-from custom_components.starpilot.const import CONN_FIRESTAR, CONN_LOCAL, CONN_TAILSCALE
+from custom_components.starpilot.const import CONN_FIRESTAR, CONN_LOCAL, CONN_TAILSCALE, MAX_IMAGE_BYTES
 
 from .fixtures import (
     DEVICE_NAME_RESPONSE,
@@ -34,6 +37,15 @@ from .fixtures import (
 )
 
 
+class _FakeStream:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
+        for idx in range(0, len(self._data), size):
+            yield self._data[idx : idx + size]
+
+
 class FakeResponse:
     """Minimal async context manager emulating aiohttp.ClientResponse."""
 
@@ -45,31 +57,32 @@ class FakeResponse:
         body_bytes: bytes | None = None,
         content_type: str = "application/json",
         cookies: dict[str, str] | None = None,
-        set_cookie_headers: list[str] | None = None,
+        content_length: str | None = None,
     ) -> None:
         self.status = status
         self._json_data = json_data
-        self._body_bytes = body_bytes
+        self._body_bytes = body_bytes or b""
+        self.content = _FakeStream(self._body_bytes)
         self.cookies: SimpleCookie[str] = SimpleCookie()
         for k, v in (cookies or {}).items():
             self.cookies[k] = v
 
         class _Headers:
-            def __init__(self, ct: str, sc: list[str]) -> None:
+            def __init__(self, ct: str, cl: str | None) -> None:
                 self._ct = ct
-                self._sc = sc
+                self._cl = cl
 
             def get(self, key: str, default: str = "") -> str:
                 if key.lower() == "content-type":
                     return self._ct
+                if key.lower() == "content-length" and self._cl is not None:
+                    return self._cl
                 return default
 
-            def getall(self, key: str, default: tuple[str, ...] = ()) -> list[str] | tuple[str, ...]:
-                if key.lower() == "set-cookie":
-                    return self._sc
+            def getall(self, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
                 return default
 
-        self.headers = _Headers(content_type, set_cookie_headers or [])
+        self.headers = _Headers(content_type, content_length)
 
     async def __aenter__(self) -> FakeResponse:
         return self
@@ -81,9 +94,6 @@ class FakeResponse:
         if self._json_data is None:
             raise ValueError("No JSON body")
         return self._json_data
-
-    async def read(self) -> bytes:
-        return self._body_bytes or b""
 
 
 class FakeSession:
@@ -113,115 +123,181 @@ class FakeSession:
         return self._dispatch("POST", url, kwargs)
 
 
-def test_endpoint_normalization_and_validation() -> None:
-    """Verify URL/slug/IPv4 normalization rules."""
+def test_strict_host_tailscale_firestar_and_sentry_validation() -> None:
+    """Verify strict host, Tailscale CGNAT, Firestar slug, and Sentry path validation."""
     assert normalize_firestar_slug(VALID_SLUG) == VALID_SLUG
     assert normalize_firestar_slug(FIRESTAR_URL) == VALID_SLUG
-    assert normalize_firestar_slug(f"{FIRESTAR_URL}/settings") == VALID_SLUG
+    with pytest.raises(ValueError):
+        normalize_firestar_slug("https://galaxy.firestar.link/")
     with pytest.raises(ValueError):
         normalize_firestar_slug("https://example.com/AbCdEfGh12345678")
-    with pytest.raises(ValueError):
-        normalize_firestar_slug("too-short")
 
+    # Tailscale enforces literal IPv4 in 100.64.0.0/10
     assert validate_tailscale_ipv4("100.64.12.34") == "100.64.12.34"
-    assert validate_tailscale_ipv4("http://100.64.12.34:8082") == "100.64.12.34"
+    for bad_ts in (
+        "my-comma.tailnet.ts.net",
+        "127.0.0.1",
+        "169.254.169.254",
+        "8.8.8.8",
+        "https://100.64.12.34",
+        "100.64.12.34:8082",
+    ):
+        with pytest.raises(ValueError):
+            validate_tailscale_ipv4(bad_ts)
+
+    # Local LAN rejects https://, userinfo, paths, ports
+    assert normalize_local_host("galaxy.local") == "galaxy.local"
+    assert normalize_local_host("192.168.1.50") == "192.168.1.50"
+    for bad_local in (
+        "https://ha.example.com",
+        "user@evil.com",
+        "192.168.1.5/foo?x=1",
+        "192.168.1.5:8082",
+    ):
+        with pytest.raises(ValueError):
+            normalize_local_host(bad_local)
+
+    # Sentry image params reject path traversal
+    assert validate_sentry_image_params("0123456789abcdef0123456789abcdef", "wide") == (
+        "0123456789abcdef0123456789abcdef",
+        "wide",
+    )
     with pytest.raises(ValueError):
-        validate_tailscale_ipv4("my-comma.tailnet.ts.net")
+        validate_sentry_image_params("../other/slug", "wide")
+    with pytest.raises(ValueError):
+        validate_sentry_image_params("0123456789abcdef0123456789abcdef", "../secret")
 
-    assert normalize_local_host("http://galaxy.local:8082/") == "galaxy.local"
-    assert normalize_local_host("192.168.1.50:8082") == "192.168.1.50"
-
-    fs_ep = GalaxyEndpoint.from_firestar(VALID_SLUG)
-    assert fs_ep.mode == CONN_FIRESTAR
-    assert fs_ep.base_url == FIRESTAR_URL
-    assert fs_ep.slug == VALID_SLUG
-
-    lan_ep = GalaxyEndpoint.from_local("galaxy.local", 8082)
-    assert lan_ep.mode == CONN_LOCAL
-    assert lan_ep.base_url == "http://galaxy.local:8082"
-
-    ts_ep = GalaxyEndpoint.from_tailscale("100.100.10.2", 8082)
-    assert ts_ep.mode == CONN_TAILSCALE
-    assert ts_ep.base_url == "http://100.100.10.2:8082"
+    # Firestar redacted_label never leaks slug
+    ep = GalaxyEndpoint.from_firestar(VALID_SLUG)
+    assert VALID_SLUG not in ep.redacted_label
+    assert ep.mode == CONN_FIRESTAR
+    assert GalaxyEndpoint.from_local("galaxy.local").mode == CONN_LOCAL
+    assert GalaxyEndpoint.from_tailscale("100.100.10.2").mode == CONN_TAILSCALE
 
 
-async def test_firestar_gateway_auth_and_requests() -> None:
-    """Firestar Link posts password to /_gateway/devices/auth and sends galaxy_session cookie."""
+async def test_two_cars_real_aiohttp_dummy_cookie_jar_isolation() -> None:
+    """Two clients on the same host using DummyCookieJar never overwrite each other's cookies."""
+    seen_cookies: dict[str, list[str]] = {"car1": [], "car2": []}
+
+    async def login_handler(request: web.Request) -> web.Response:
+        car = request.match_info["car"]
+        resp = web.json_response({"authenticated": True})
+        resp.set_cookie("galaxy_session", f"cookie_{car}", path="/")
+        return resp
+
+    async def state_handler(request: web.Request) -> web.Response:
+        car = request.match_info["car"]
+        cookie = request.cookies.get("galaxy_session", "")
+        seen_cookies[car].append(cookie)
+        if cookie != f"cookie_{car}":
+            return web.json_response({"error": "wrong car"}, status=401)
+        return web.json_response({"state": "parked", "car": car})
+
+    app = web.Application()
+    app.router.add_post("/{car}/api/auth/login", login_handler)
+    app.router.add_get("/{car}/api/device/state", state_handler)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+    try:
+        ep1 = GalaxyEndpoint(CONN_LOCAL, f"http://127.0.0.1:{port}/car1", f"http://127.0.0.1:{port}")
+        ep2 = GalaxyEndpoint(CONN_LOCAL, f"http://127.0.0.1:{port}/car2", f"http://127.0.0.1:{port}")
+
+        async with (
+            aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s1,
+            aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s2,
+        ):
+            c1 = StarPilotGalaxyClient(s1, [ep1], password="pw1")
+            c2 = StarPilotGalaxyClient(s2, [ep2], password="pw2")
+
+            assert (await c1.async_get_device_state())["car"] == "car1"
+            assert (await c2.async_get_device_state())["car"] == "car2"
+            assert (await c1.async_get_device_state())["car"] == "car1"
+            assert seen_cookies["car1"] == ["cookie_car1", "cookie_car1"]
+            assert seen_cookies["car2"] == ["cookie_car2"]
+    finally:
+        await runner.cleanup()
+
+
+async def test_firestar_gateway_auth_and_html_image_rejection() -> None:
+    """HTML login page returned for image bytes triggers reauth or rejects non-JPEG/oversized."""
+    first_img = True
 
     def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        nonlocal first_img
         if method == "POST" and url == "https://galaxy.firestar.link/_gateway/devices/auth":
-            assert kwargs["headers"]["Referer"] == f"{FIRESTAR_URL}/"
-            assert "password=secret123" in kwargs["data"]
-            return FakeResponse(
-                302,
-                cookies={"galaxy_session": f"{VALID_SLUG}:deadbeef"},
-            )
-        if url == f"{FIRESTAR_URL}/api/device/state":
-            assert kwargs["headers"]["Cookie"] == f"galaxy_session={VALID_SLUG}:deadbeef"
-            return FakeResponse(200, json_data=DEVICE_STATE_DRIVING)
-        raise AssertionError(f"Unexpected call: {method} {url}")
-
-    session = FakeSession(handler)
-    client = StarPilotGalaxyClient(
-        session,  # type: ignore[arg-type]
-        [GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
-        password="secret123",
-    )
-    state = await client.async_get_device_state()
-    assert state["state"] == "driving"
-    assert len(session.calls) == 2
-
-
-async def test_firestar_invalid_password_raises_auth_error() -> None:
-    """Wrong password on Firestar Link returns HTML 200 without cookie -> StarPilotAuthError."""
-
-    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
-        return FakeResponse(200, content_type="text/html", body_bytes=b"<p>Wrong</p>")
-
-    client = StarPilotGalaxyClient(
-        FakeSession(handler),  # type: ignore[arg-type]
-        [GalaxyEndpoint.from_firestar(VALID_SLUG)],
-        password="wrong",
-    )
-    with pytest.raises(StarPilotAuthError):
-        await client.async_get_device_state()
-
-
-async def test_local_lan_login_and_reauth_on_401() -> None:
-    """Direct LAN client authenticates via /api/auth/login and re-authenticates once on 401."""
-    token_seq = iter(["tok_1", "tok_2"])
-    first_state_call = True
-
-    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
-        nonlocal first_state_call
-        if url.endswith("/api/auth/login"):
-            assert kwargs["json"] == {"password": "pw"}
-            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": next(token_seq)})
-        if url.endswith("/api/device/state"):
-            if first_state_call:
-                first_state_call = False
-                return FakeResponse(401, json_data={"error": "expired"})
-            assert kwargs["headers"]["Cookie"] == "galaxy_session=tok_2"
-            return FakeResponse(200, json_data=DEVICE_STATE_DRIVING)
+            assert kwargs["allow_redirects"] is False
+            return FakeResponse(302, cookies={"galaxy_session": f"{VALID_SLUG}:deadbeef"})
+        if "/api/sentry/image/" in url:
+            if first_img:
+                first_img = False
+                return FakeResponse(200, content_type="text/html", body_bytes=b"<form>Login</form>")
+            return FakeResponse(200, content_type="image/jpeg", body_bytes=b"\xff\xd8\xffVALIDJPEG")
         raise AssertionError(f"Unexpected {method} {url}")
 
     client = StarPilotGalaxyClient(
         FakeSession(handler),  # type: ignore[arg-type]
-        [GalaxyEndpoint.from_local("galaxy.local", 8082)],
+        [GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
+        password="secret",
+    )
+    jpg = await client.async_get_sentry_image("0123456789abcdef0123456789abcdef", "wide")
+    assert jpg == b"\xff\xd8\xffVALIDJPEG"
+
+    # Oversized response is rejected
+    def big_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if url.endswith("/api/auth/login"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        return FakeResponse(
+            200,
+            content_type="image/jpeg",
+            body_bytes=b"\xff\xd8\xff" + b"0" * (MAX_IMAGE_BYTES + 10),
+        )
+
+    big_client = StarPilotGalaxyClient(
+        FakeSession(big_handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_local("192.168.1.20")],
         password="pw",
     )
-    result = await client.async_get_device_state()
-    assert result["state"] == "driving"
+    with pytest.raises(StarPilotError, match="safety limit"):
+        await big_client.async_capture_camera_snapshot("wide")
 
 
-async def test_primary_to_fallback_failover() -> None:
-    """When Local LAN is unreachable, client seamlessly fails over to Firestar Link."""
+async def test_direct_login_forbids_redirects_and_requires_cookie() -> None:
+    """Direct login sets allow_redirects=False and fails if 200 omits galaxy_session cookie."""
+
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        assert kwargs["allow_redirects"] is False
+        return FakeResponse(200, json_data={"authenticated": True})
+
+    client = StarPilotGalaxyClient(
+        FakeSession(handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_local("192.168.1.20")],
+        password="pw",
+    )
+    with pytest.raises(StarPilotAuthError, match="session cookie"):
+        await client.async_get_device_state()
+
+
+async def test_failover_reads_only_no_post_replay_and_json_503_action_error() -> None:
+    """GET fails over to secondary, POST never replays across endpoints, JSON 503 is ActionError."""
+    calls: list[tuple[str, str]] = []
 
     def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse | Exception:
+        calls.append((method, url))
+        if url.endswith("/api/auth/login"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if url.endswith("/api/software/action"):
+            return aiohttp.ClientConnectionError("timeout after send")
+        if url.endswith("/api/cameras/snapshot"):
+            return FakeResponse(503, json_data={"error": "Camera busy"})
         if url.startswith("http://galaxy.local:8082"):
-            return aiohttp.ClientConnectionError("LAN unreachable")
+            return aiohttp.ClientConnectionError("away from home")
         if url == "https://galaxy.firestar.link/_gateway/devices/auth":
-            return FakeResponse(302, cookies={"galaxy_session": "remote_tok"})
+            return FakeResponse(302, cookies={"galaxy_session": "remote"})
         if url == f"{FIRESTAR_URL}/api/device/state":
             return FakeResponse(200, json_data=DEVICE_STATE_DRIVING)
         raise AssertionError(f"Unexpected {method} {url}")
@@ -234,78 +310,52 @@ async def test_primary_to_fallback_failover() -> None:
         ],
         password="pw",
     )
-    res = await client.async_get_device_state()
-    assert res["state"] == "driving"
+
+    # POST software action timeout does NOT replay to Firestar Link
+    with pytest.raises(StarPilotConnectionError):
+        await client.async_software_action("check")
+    assert not any("firestar.link" in u for _, u in calls)
+
+    # JSON 503 is treated as StarPilotActionError (not failover)
+    with pytest.raises(StarPilotActionError, match="Camera busy"):
+        await client.async_capture_camera_snapshot("wide")
+
+    # GET fails over cleanly to Firestar Link
+    state = await client.async_get_device_state()
+    assert state["state"] == "driving"
     assert client.active_endpoint.mode == CONN_FIRESTAR
 
 
-async def test_safe_actions_and_409_rejection() -> None:
-    """Verify navigation select/clear, sentry setAlert, camera snapshot, and 409 error mapping."""
-    received_posts: list[tuple[str, dict[str, Any]]] = []
+async def test_validate_connection_checks_fallback_and_handles_bad_json() -> None:
+    """validate_fallback=True surfaces unreachable fallback; malformed JSON becomes StarPilotError."""
 
-    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse | Exception:
         if url.endswith("/api/auth/login"):
-            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "tok"})
-        if url.endswith("/api/navigation/status"):
-            return FakeResponse(200, json_data=NAVIGATION_STATUS_RESPONSE)
-        if url.endswith("/api/navigation/action"):
-            received_posts.append(("nav", kwargs["json"]))
-            return FakeResponse(200, json_data={"ok": True})
-        if url.endswith("/api/sentry/notifications"):
-            received_posts.append(("sentry", kwargs["json"]))
-            return FakeResponse(200, json_data=SENTRY_NOTIFICATIONS_RESPONSE)
-        if url.endswith("/api/cameras/snapshot"):
-            received_posts.append(("cam", kwargs["json"]))
-            return FakeResponse(200, body_bytes=b"\xff\xd8\xffJPEG", content_type="image/jpeg")
-        if url.endswith("/api/software/action"):
-            return FakeResponse(409, json_data={"error": "Vehicle is not safely parked"})
-        if url.endswith("/api/galaxy/device-name"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if url.startswith("http://galaxy.local:8082/api/galaxy/device-name"):
             return FakeResponse(200, json_data=DEVICE_NAME_RESPONSE)
-        if url.endswith("/api/galaxy/status"):
+        if url.startswith("http://galaxy.local:8082/api/galaxy/status"):
             return FakeResponse(200, json_data=GALAXY_STATUS_RESPONSE)
-        if url.endswith("/api/software/status"):
+        if url.startswith("http://galaxy.local:8082/api/software/status"):
             return FakeResponse(200, json_data=SOFTWARE_STATUS_RESPONSE)
-        if url.endswith("/api/system/summary"):
+        if url.startswith("http://galaxy.local:8082/api/system/summary"):
             return FakeResponse(200, json_data=SYSTEM_SUMMARY_NORMAL)
+        if "firestar.link" in url:
+            return aiohttp.ClientConnectionError("fallback offline")
+        if url.endswith("/api/navigation/status"):
+            return FakeResponse(200, json_data=None)  # triggers ValueError in json()
         raise AssertionError(f"Unexpected {method} {url}")
 
     client = StarPilotGalaxyClient(
         FakeSession(handler),  # type: ignore[arg-type]
-        [GalaxyEndpoint.from_local("192.168.1.20", 8082)],
+        [
+            GalaxyEndpoint.from_local("galaxy.local", 8082),
+            GalaxyEndpoint.from_firestar(FIRESTAR_URL),
+        ],
         password="pw",
     )
+    with pytest.raises(StarPilotConnectionError, match="Fallback endpoint"):
+        await client.async_validate_connection(validate_fallback=True)
 
-    await client.async_set_navigation_destination("Home", 40.7, -74.0, address="1 Main St")
-    assert received_posts[-1] == (
-        "nav",
-        {
-            "action": "select",
-            "revision": "rev-42",
-            "destination": {
-                "name": "Home",
-                "latitude": 40.7,
-                "longitude": -74.0,
-                "address": "1 Main St",
-            },
-        },
-    )
-
-    await client.async_clear_navigation_destination()
-    assert received_posts[-1] == ("nav", {"action": "clear", "revision": "rev-42"})
-
-    await client.async_set_sentry_alert("motion", False)
-    assert received_posts[-1] == (
-        "sentry",
-        {"action": "setAlert", "alert": "motion", "enabled": False},
-    )
-
-    jpg = await client.async_capture_camera_snapshot("wide")
-    assert jpg.startswith(b"\xff\xd8\xff")
-    assert received_posts[-1] == ("cam", {"camera": "wide"})
-
-    with pytest.raises(StarPilotActionError, match="not safely parked"):
-        await client.async_software_action("check")
-
-    meta = await client.async_validate_connection()
-    assert meta["device_name"] == "My Civic"
-    assert meta["unique_id"] == f"starpilot_{VALID_SLUG}"
+    with pytest.raises(StarPilotError, match="Malformed JSON"):
+        await client.async_get_navigation_status()

@@ -12,6 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import StarPilotConfigEntry
 from .api import StarPilotError
+from .const import STATE_PARKED
 from .coordinator import StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
 
@@ -22,6 +23,7 @@ class StarPilotButtonDescription(ButtonEntityDescription):
 
     press_fn: Callable[[StarPilotDataUpdateCoordinator], Awaitable[None]]
     requires_online: bool = True
+    requires_parked: bool = False
 
 
 async def _press_refresh(coordinator: StarPilotDataUpdateCoordinator) -> None:
@@ -33,7 +35,7 @@ async def _press_check_updates(coordinator: StarPilotDataUpdateCoordinator) -> N
         await coordinator.client.async_software_action("check")
     except StarPilotError as err:
         raise HomeAssistantError(f"Unable to check for updates: {err}") from err
-    await coordinator.async_request_full_refresh()
+    await coordinator.async_refresh_software()
 
 
 async def _press_clear_destination(coordinator: StarPilotDataUpdateCoordinator) -> None:
@@ -43,7 +45,17 @@ async def _press_clear_destination(coordinator: StarPilotDataUpdateCoordinator) 
         raise HomeAssistantError(
             f"Unable to clear navigation destination: {err}"
         ) from err
-    await coordinator.async_request_full_refresh()
+    await coordinator.async_refresh_navigation()
+
+
+async def _press_capture_wide_snapshot(
+    coordinator: StarPilotDataUpdateCoordinator,
+) -> None:
+    cameras = getattr(coordinator, "cameras", {})
+    wide_cam = cameras.get("wide")
+    if wide_cam is None:
+        raise HomeAssistantError("Wide snapshot camera is not initialized")
+    await wide_cam.async_capture_snapshot(force=False)
 
 
 BUTTON_DESCRIPTIONS: tuple[StarPilotButtonDescription, ...] = (
@@ -67,6 +79,14 @@ BUTTON_DESCRIPTIONS: tuple[StarPilotButtonDescription, ...] = (
         icon="mdi:map-marker-remove",
         press_fn=_press_clear_destination,
         requires_online=True,
+    ),
+    StarPilotButtonDescription(
+        key="capture_wide_snapshot",
+        translation_key="capture_wide_snapshot",
+        icon="mdi:camera-outline",
+        press_fn=_press_capture_wide_snapshot,
+        requires_online=True,
+        requires_parked=True,
     ),
 )
 
@@ -99,10 +119,15 @@ class StarPilotButton(StarPilotEntity, ButtonEntity):
 
     @property
     def available(self) -> bool:
-        """Refresh button stays available offline; remote actions require online device."""
+        """Refresh stays available offline; remote actions require online (and parked if needed)."""
         if not self.entity_description.requires_online:
             return True
-        return bool(self.coordinator.data and self.coordinator.data.online)
+        data = self.coordinator.data
+        if data is None or not data.online:
+            return False
+        if self.entity_description.requires_parked:
+            return data.vehicle_state == STATE_PARKED and not data.low_voltage_backoff
+        return True
 
     async def async_press(self) -> None:
         """Execute the button action."""

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import aiohttp
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import StarPilotGalaxyClient
 from .config_flow import build_endpoints_from_data
@@ -16,39 +18,40 @@ type StarPilotConfigEntry = ConfigEntry[StarPilotDataUpdateCoordinator]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -> bool:
-    """Set up StarPilot from a config entry."""
+    """Set up StarPilot from a config entry with an isolated cookie-free HTTP session."""
     endpoints = build_endpoints_from_data(entry.data)
+    # Per-entry session with DummyCookieJar prevents multi-car Firestar Link cookie collisions.
+    session = async_create_clientsession(hass, cookie_jar=aiohttp.DummyCookieJar())
     client = StarPilotGalaxyClient(
-        session=async_get_clientsession(hass),
+        session=session,
         endpoints=endpoints,
         password=entry.data.get(CONF_PASSWORD, ""),
     )
     coordinator = StarPilotDataUpdateCoordinator(hass, client, entry)
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        await session.close()
+        raise
 
     entry.runtime_data = coordinator
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
-
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_register_services(hass)
     return True
 
 
-async def _async_options_updated(
-    hass: HomeAssistant, entry: StarPilotConfigEntry
-) -> None:
-    """Reload entry when options change so new polling intervals apply immediately."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_unload_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -> bool:
-    """Unload a StarPilot config entry."""
+    """Unload a StarPilot config entry and close its dedicated HTTP session."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         domain_data = hass.data.get(DOMAIN, {})
-        domain_data.pop(entry.entry_id, None)
+        coordinator = domain_data.pop(entry.entry_id, None)
+        if coordinator is not None:
+            session = getattr(coordinator.client, "_session", None)
+            if session is not None and hasattr(session, "close"):
+                await session.close()
         if not domain_data:
             async_unregister_services(hass)
     return unload_ok

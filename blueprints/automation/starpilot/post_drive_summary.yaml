@@ -54,10 +54,9 @@ trigger:
 condition:
   - condition: template
     value_template: >
-      {{ trigger.to_state is not none
-         and trigger.to_state.attributes.get('route_id') not in (none, '')
-         and trigger.from_state is not none
-         and trigger.from_state.attributes.get('route_id') != trigger.to_state.attributes.get('route_id') }}
+      {% set new_id = trigger.to_state.attributes.get('route_id') if trigger.to_state else none %}
+      {% set old_id = trigger.from_state.attributes.get('route_id') if trigger.from_state else none %}
+      {{ new_id not in (none, '') and old_id not in (none, '') and new_id != old_id }}
 
 action:
   - variables:

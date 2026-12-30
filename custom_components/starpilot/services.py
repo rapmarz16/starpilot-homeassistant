@@ -11,11 +11,14 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from .api import StarPilotError
 from .const import (
     ATTR_ADDRESS,
+    ATTR_CAMERA,
     ATTR_DEVICE_ID,
     ATTR_LATITUDE,
     ATTR_LONGITUDE,
     ATTR_NAME,
+    CAMERAS,
     DOMAIN,
+    SERVICE_CAPTURE_SNAPSHOT,
     SERVICE_CHECK_UPDATES,
     SERVICE_CLEAR_DESTINATION,
     SERVICE_REFRESH,
@@ -37,6 +40,13 @@ SEND_DESTINATION_SCHEMA = vol.Schema(
     }
 )
 
+CAPTURE_SNAPSHOT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_DEVICE_ID): cv.string,
+        vol.Optional(ATTR_CAMERA, default="wide"): vol.In(CAMERAS),
+    }
+)
+
 TARGET_DEVICE_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_DEVICE_ID): cv.string,
@@ -47,12 +57,16 @@ TARGET_DEVICE_SCHEMA = vol.Schema(
 def _resolve_coordinators(
     hass: HomeAssistant, device_id: str | None
 ) -> list[StarPilotDataUpdateCoordinator]:
-    """Resolve one specific StarPilot coordinator by HA device_id, or all if omitted."""
+    """Resolve target StarPilot coordinator; require device_id when >1 car is configured."""
     coordinators: dict[str, StarPilotDataUpdateCoordinator] = hass.data.get(DOMAIN, {})
     if not coordinators:
         raise ServiceValidationError("No StarPilot devices are configured")
 
     if not device_id:
+        if len(coordinators) > 1:
+            raise ServiceValidationError(
+                "Multiple StarPilot devices are configured; specify device_id"
+            )
         return list(coordinators.values())
 
     dev_reg = dr.async_get(hass)
@@ -91,7 +105,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError(
                     f"Failed to send destination to {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_request_full_refresh()
+            await coordinator.async_refresh_navigation()
 
     async def handle_clear_destination(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
@@ -102,7 +116,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError(
                     f"Failed to clear destination on {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_request_full_refresh()
+            await coordinator.async_refresh_navigation()
 
     async def handle_check_updates(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
@@ -113,12 +127,22 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError(
                     f"Failed to check updates on {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_request_full_refresh()
+            await coordinator.async_refresh_software()
 
     async def handle_refresh(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
         for coordinator in coordinators:
             await coordinator.async_request_full_refresh()
+
+    async def handle_capture_snapshot(call: ServiceCall) -> None:
+        coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
+        camera_id = call.data[ATTR_CAMERA]
+        for coordinator in coordinators:
+            cameras = getattr(coordinator, "cameras", {})
+            cam = cameras.get(camera_id)
+            if cam is None:
+                raise HomeAssistantError(f"Camera '{camera_id}' is not initialized")
+            await cam.async_capture_snapshot(force=False)
 
     hass.services.async_register(
         DOMAIN,
@@ -144,6 +168,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         handle_refresh,
         schema=TARGET_DEVICE_SCHEMA,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CAPTURE_SNAPSHOT,
+        handle_capture_snapshot,
+        schema=CAPTURE_SNAPSHOT_SCHEMA,
+    )
 
 
 def async_unregister_services(hass: HomeAssistant) -> None:
@@ -153,6 +183,7 @@ def async_unregister_services(hass: HomeAssistant) -> None:
         SERVICE_CLEAR_DESTINATION,
         SERVICE_CHECK_UPDATES,
         SERVICE_REFRESH,
+        SERVICE_CAPTURE_SNAPSHOT,
     ):
         if hass.services.has_service(DOMAIN, service_name):
             hass.services.async_remove(DOMAIN, service_name)

@@ -1,19 +1,22 @@
-"""On-demand parked camera snapshot platform for StarPilot (zero background polling)."""
+"""Cached parked camera snapshot platform for StarPilot (never wakes camera on view)."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityDescription
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import StarPilotConfigEntry
 from .api import StarPilotError
-from .const import STATE_PARKED
+from .const import CAMERA_CAPTURE_COOLDOWN, STATE_PARKED
 from .coordinator import StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
 
@@ -22,7 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True, kw_only=True)
 class StarPilotCameraDescription(CameraEntityDescription):
-    """Describe an on-demand StarPilot parked camera."""
+    """Describe a cached StarPilot parked snapshot camera."""
 
     camera_id: str
 
@@ -54,16 +57,22 @@ async def async_setup_entry(
     entry: StarPilotConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up on-demand parked StarPilot snapshot cameras."""
+    """Set up cached parked StarPilot snapshot cameras."""
     coordinator = entry.runtime_data
-    async_add_entities(
+    cameras = [
         StarPilotParkedCamera(coordinator, description)
         for description in CAMERA_DESCRIPTIONS
-    )
+    ]
+    coordinator.cameras = {cam.entity_description.camera_id: cam for cam in cameras}
+    async_add_entities(cameras)
 
 
 class StarPilotParkedCamera(StarPilotEntity, Camera):
-    """Strictly on-demand parked camera snapshot entity (never polls in background)."""
+    """Serves the last captured parked snapshot; captures ONLY on explicit user trigger.
+
+    Returning cached bytes in async_camera_image ensures an open Lovelace dashboard
+    or MJPEG preview can NEVER repeatedly wake the parked comma camera or drain 12V.
+    """
 
     entity_description: StarPilotCameraDescription
 
@@ -77,16 +86,18 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
         self.entity_description = description
         self._last_image: bytes | None = None
         self._last_captured: datetime | None = None
+        self._last_capture_mono: float = 0.0
         self._last_error: str | None = None
+        self._capture_lock = asyncio.Lock()
 
     @property
     def is_streaming(self) -> bool:
-        """Snapshots are captured strictly on demand."""
+        """Snapshots are strictly explicit and never streamed continuously."""
         return False
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose last capture time and any parked/offline notice."""
+        """Expose last capture time and any parked/battery status notice."""
         attrs: dict[str, Any] = {
             "camera": self.entity_description.camera_id,
             "on_demand_only": True,
@@ -97,37 +108,69 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
             attrs["last_error"] = self._last_error
         return attrs
 
+    def _safe_write_state(self) -> None:
+        write_fn = getattr(self, "async_write_ha_state", None)
+        if callable(write_fn) and getattr(self, "hass", None) is not None:
+            write_fn()
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Capture a fresh snapshot only when online, parked, and battery voltage is healthy."""
+        """Return cached snapshot only; never triggers a live camera wakeup on view."""
+        return self._last_image
+
+    async def async_capture_snapshot(self, *, force: bool = False) -> bytes:
+        """Explicitly capture a fresh parked snapshot (called by button or service)."""
         data = self.coordinator.data
         if data is None or not data.online:
             self._last_error = "Device is offline"
-            return self._last_image
+            self._safe_write_state()
+            raise HomeAssistantError("StarPilot device is offline")
 
         if data.vehicle_state != STATE_PARKED:
-            self._last_error = f"Snapshots require vehicle parked (currently {data.vehicle_state})"
-            return self._last_image
+            self._last_error = (
+                f"Snapshots require vehicle parked (currently {data.vehicle_state})"
+            )
+            self._safe_write_state()
+            raise HomeAssistantError(self._last_error)
 
         if data.low_voltage_backoff:
             self._last_error = "Skipped snapshot due to low 12V battery protection"
-            return self._last_image
+            self._safe_write_state()
+            raise HomeAssistantError(self._last_error)
 
-        try:
-            image_bytes = await self.coordinator.client.async_capture_camera_snapshot(
-                self.entity_description.camera_id
-            )
-        except StarPilotError as err:
-            self._last_error = str(err)
-            _LOGGER.debug(
-                "StarPilot snapshot for %s failed: %s",
-                self.entity_description.camera_id,
-                err,
-            )
-            return self._last_image
+        if not getattr(self.coordinator, "voltage_is_fresh", True):
+            self._last_error = "Skipped snapshot because 12V voltage reading is stale"
+            self._safe_write_state()
+            raise HomeAssistantError(self._last_error)
 
-        self._last_image = image_bytes
-        self._last_captured = datetime.now(timezone.utc)
-        self._last_error = None
-        return self._last_image
+        async with self._capture_lock:
+            now = time.monotonic()
+            if (
+                not force
+                and self._last_image is not None
+                and self._last_capture_mono > 0
+                and (now - self._last_capture_mono) < CAMERA_CAPTURE_COOLDOWN
+            ):
+                return self._last_image
+
+            try:
+                image_bytes = await self.coordinator.client.async_capture_camera_snapshot(
+                    self.entity_description.camera_id
+                )
+            except StarPilotError as err:
+                self._last_error = str(err)
+                self._safe_write_state()
+                _LOGGER.debug(
+                    "StarPilot snapshot for %s failed: %s",
+                    self.entity_description.camera_id,
+                    err,
+                )
+                raise HomeAssistantError(f"Camera snapshot failed: {err}") from err
+
+            self._last_image = image_bytes
+            self._last_captured = datetime.now(timezone.utc)
+            self._last_capture_mono = time.monotonic()
+            self._last_error = None
+            self._safe_write_state()
+            return self._last_image

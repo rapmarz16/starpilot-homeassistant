@@ -11,41 +11,45 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import StarPilotConfigEntry
-from .api import StarPilotError
+from .api import StarPilotError, validate_sentry_image_params
 from .coordinator import StarPilotData, StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def _latest_event_with_image(data: StarPilotData | None) -> tuple[str, str, datetime] | None:
-    """Return (event_id, camera_name, timestamp) for the newest Sentry event with an image."""
-    if data is None:
+def _latest_event_with_image(
+    data: StarPilotData | None,
+) -> tuple[str, str, datetime | None] | None:
+    """Return (event_id, camera_name, timestamp) for the newest valid Sentry event with an image."""
+    if data is None or not isinstance(data.sentry_events, dict):
         return None
     events = data.sentry_events.get("events")
     if not isinstance(events, list) or not events:
         return None
 
-    candidates = [
-        e
-        for e in events
-        if isinstance(e, dict)
-        and isinstance(e.get("eventId"), str)
-        and isinstance(e.get("images"), list)
-        and len(e["images"]) > 0
-    ]
+    candidates: list[tuple[int, str, str]] = []
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        eid = e.get("eventId")
+        imgs = e.get("images")
+        if not isinstance(eid, str) or not isinstance(imgs, list) or not imgs:
+            continue
+        try:
+            valid_id, valid_cam = validate_sentry_image_params(eid, str(imgs[0]))
+        except ValueError:
+            continue
+        ts_raw = e.get("systemTimeMs")
+        ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) and ts_raw > 0 else 0
+        candidates.append((ts_ms, valid_id, valid_cam))
+
     if not candidates:
         return None
 
-    latest = max(candidates, key=lambda e: int(e.get("systemTimeMs") or 0))
-    camera = str(latest["images"][0])
-    ts_ms = int(latest.get("systemTimeMs") or 0)
-    ts = (
-        datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc)
-        if ts_ms > 0
-        else datetime.now(timezone.utc)
-    )
-    return latest["eventId"], camera, ts
+    ts_ms, event_id, camera = max(candidates, key=lambda item: item[0])
+    ts = datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc) if ts_ms > 0 else None
+    return event_id, camera, ts
 
 
 async def async_setup_entry(
@@ -76,9 +80,9 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
 
     @property
     def image_last_updated(self) -> datetime | None:
-        """Return timestamp of the latest Sentry image."""
+        """Return stable timestamp of the latest Sentry image (None if unknown)."""
         latest = _latest_event_with_image(self.coordinator.data)
-        if latest is not None:
+        if latest is not None and latest[2] is not None:
             return latest[2]
         return self._image_ts
 
@@ -91,7 +95,7 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
         return {"event_id": latest[0], "camera": latest[1]}
 
     async def async_image(self) -> bytes | None:
-        """Fetch latest Sentry photo on demand and cache it for offline viewing."""
+        """Fetch latest Sentry photo on demand and cache valid JPEG bytes."""
         latest = _latest_event_with_image(self.coordinator.data)
         if latest is None:
             return self._cached_bytes
@@ -108,7 +112,7 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
             image_bytes = await self.coordinator.client.async_get_sentry_image(
                 event_id, camera
             )
-        except StarPilotError as err:
+        except (StarPilotError, ValueError) as err:
             _LOGGER.debug("Unable to fetch Sentry image %s/%s: %s", event_id, camera, err)
             return self._cached_bytes
 
