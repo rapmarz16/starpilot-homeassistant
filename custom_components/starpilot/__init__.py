@@ -12,6 +12,7 @@ from .api import StarPilotGalaxyClient
 from .config_flow import build_endpoints_from_data
 from .const import CONF_PASSWORD, DOMAIN, PLATFORMS
 from .coordinator import StarPilotDataUpdateCoordinator
+from .frontend import async_sync_frontend
 from .services import async_register_services, async_unregister_services
 
 type StarPilotConfigEntry = ConfigEntry[StarPilotDataUpdateCoordinator]
@@ -52,6 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) ->
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_register_services(hass)
+    async_sync_frontend(hass)
     return True
 
 
@@ -68,4 +70,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -
                 await session.close()
         if not domain_data:
             async_unregister_services(hass)
+        async_sync_frontend(hass)
     return unload_ok

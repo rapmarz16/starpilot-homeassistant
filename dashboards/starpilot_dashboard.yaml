@@ -1,11 +1,13 @@
-# StarPilot Galaxy Dashboard for Home Assistant (Modern Sections Layout)
+# StarPilot Galaxy Dashboard for Home Assistant (Optional Customizable Copy)
 #
-# Quick setup:
-# 1. Replace `starpilot_` below with your device's entity prefix if renamed
-#    (for example, replace `starpilot_` with `car_carnival_`).
-# 2. Paste into a new Dashboard -> Edit -> Raw configuration editor.
-# 3. Optional (recommended for full Galaxy glassmorphism): install the companion
-#    theme from `themes/starpilot_galaxy.yaml` and reload HA themes.
+# NOTE: Starting in v0.1.9, the StarPilot integration automatically adds a
+# pre-wired "StarPilot" dashboard to your sidebar and registers the
+# "StarPilot Galaxy" theme automatically — zero setup needed!
+#
+# Only use this YAML if you want to create your own editable custom copy:
+# 1. Paste into a new Dashboard -> Edit -> Raw configuration editor.
+# 2. Press Ctrl+H and replace `.starpilot_` (include the leading dot!) with
+#    your device's prefix (for example `.my_car_`).
 #
 # Uses 100% built-in Home Assistant cards (zero custom HACS frontend cards required)
 # and never wakes parked cameras on dashboard view.

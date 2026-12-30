@@ -1,0 +1,820 @@
+"""Built-in StarPilot Galaxy theme and auto-wired sidebar dashboard for Home Assistant."""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+from typing import Any
+
+from homeassistant.core import Event, HomeAssistant, callback
+
+from .const import (
+    CONF_SHOW_SIDEBAR_DASHBOARD,
+    DEFAULT_SHOW_SIDEBAR_DASHBOARD,
+    DOMAIN,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+THEME_NAME = "StarPilot Galaxy"
+DASHBOARD_URL_PATH = "starpilot-galaxy"
+DASHBOARD_TITLE = "StarPilot"
+DASHBOARD_ICON = "mdi:star-four-points"
+_FRONTEND_STATE_KEY = f"{DOMAIN}_frontend_state"
+
+# Official StarPilot Galaxy UI tokens (from StarPilotHQ/StarPilot galaxy.css)
+STARPILOT_GALAXY_THEME: dict[str, Any] = {
+    "primary-color": "#9d72ff",
+    "light-primary-color": "#b38fff",
+    "dark-primary-color": "#7849e8",
+    "accent-color": "#4de8e8",
+    "text-primary-color": "#f4f3fa",
+    "text-light-primary-color": "#ede4ff",
+    "ha-card-border-radius": "16px",
+    "ha-card-border-width": "1px",
+    "ha-dialog-border-radius": "22px",
+    "ha-bar-rounding": "9999px",
+    "control-border-radius": "12px",
+    "input-shape-border-radius": "12px",
+    "primary-font-family": (
+        '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+    ),
+    "paper-font-common-base_-_font-family": "var(--primary-font-family)",
+    "paper-font-common-code_-_font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+    "modes": {
+        "dark": {
+            "primary-background-color": "#070712",
+            "secondary-background-color": "#0f0c1d",
+            "lovelace-background": (
+                "radial-gradient(circle at 12% 8%, rgba(157, 114, 255, 0.16), transparent 42%), "
+                "radial-gradient(circle at 88% 12%, rgba(77, 232, 232, 0.10), transparent 38%), "
+                "linear-gradient(180deg, #070712 0%, #0d0a1c 100%)"
+            ),
+            "card-background-color": "rgba(22, 18, 40, 0.80)",
+            "ha-card-background": "rgba(22, 18, 40, 0.80)",
+            "ha-card-border-color": "rgba(255, 255, 255, 0.12)",
+            "ha-card-box-shadow": "0 8px 28px rgba(0, 0, 0, 0.38)",
+            "clear-background-color": "#151226",
+            "app-header-background-color": "rgba(13, 10, 26, 0.88)",
+            "app-header-text-color": "#f4f3fa",
+            "sidebar-background-color": "#0c0a18",
+            "sidebar-text-color": "#a6a3c2",
+            "sidebar-icon-color": "#8c89aa",
+            "sidebar-selected-text-color": "#ede4ff",
+            "sidebar-selected-icon-color": "#9d72ff",
+            "divider-color": "rgba(255, 255, 255, 0.08)",
+            "outline-color": "rgba(255, 255, 255, 0.10)",
+            "primary-text-color": "#f4f3fa",
+            "secondary-text-color": "#a6a3c2",
+            "disabled-text-color": "#6b688a",
+            "state-icon-color": "#9d72ff",
+            "state-icon-active-color": "#4de8e8",
+            "state-active-color": "#5ce8d9",
+            "success-color": "#5ce8d9",
+            "warning-color": "#ffc878",
+            "error-color": "#ff577b",
+            "info-color": "#60a5fa",
+            "state-binary_sensor-active-color": "#5ce8d9",
+            "state-switch-active-color": "#9d72ff",
+            "state-update-active-color": "#ffc878",
+            "switch-checked-button-color": "#9d72ff",
+            "switch-checked-track-color": "rgba(157, 114, 255, 0.42)",
+            "switch-unchecked-button-color": "#8c89aa",
+            "switch-unchecked-track-color": "rgba(255, 255, 255, 0.14)",
+            "input-fill-color": "rgba(30, 25, 54, 0.85)",
+            "input-ink-color": "#f4f3fa",
+            "input-label-ink-color": "#a6a3c2",
+            "mdc-theme-surface": "#151226",
+            "mdc-dialog-surface-color": "#151226",
+        },
+        "light": {
+            "primary-color": "#7849e8",
+            "accent-color": "#0b9696",
+            "primary-background-color": "#eef1fa",
+            "secondary-background-color": "#e6e9f6",
+            "lovelace-background": (
+                "radial-gradient(circle at 12% 8%, rgba(120, 73, 232, 0.10), transparent 44%), "
+                "radial-gradient(circle at 88% 12%, rgba(11, 150, 150, 0.08), transparent 40%), "
+                "linear-gradient(180deg, #eef1fa 0%, #f5f3fc 100%)"
+            ),
+            "card-background-color": "rgba(255, 255, 255, 0.88)",
+            "ha-card-background": "rgba(255, 255, 255, 0.88)",
+            "ha-card-border-color": "rgba(120, 73, 232, 0.20)",
+            "ha-card-box-shadow": "0 8px 24px rgba(80, 60, 140, 0.08)",
+            "app-header-background-color": "#ffffff",
+            "app-header-text-color": "#171526",
+            "sidebar-background-color": "#f4f2fa",
+            "sidebar-text-color": "#565275",
+            "sidebar-icon-color": "#6c678c",
+            "sidebar-selected-text-color": "#471fa8",
+            "sidebar-selected-icon-color": "#7849e8",
+            "divider-color": "rgba(120, 73, 232, 0.12)",
+            "primary-text-color": "#171526",
+            "secondary-text-color": "#565275",
+            "disabled-text-color": "#8c89aa",
+            "state-icon-color": "#7849e8",
+            "state-icon-active-color": "#0b9696",
+            "state-active-color": "#07756c",
+            "success-color": "#07756c",
+            "warning-color": "#9e5d00",
+            "error-color": "#d63a62",
+            "info-color": "#2563eb",
+        },
+    },
+}
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug or "vehicle"
+
+
+def _get_themes_dict(hass: HomeAssistant) -> dict[str, Any] | None:
+    """Locate HA frontend's DATA_THEMES dict safely across HA versions."""
+    key: Any = "frontend_themes"
+    try:
+        from homeassistant.components.frontend.helpers import DATA_THEMES
+
+        key = DATA_THEMES
+    except ImportError:
+        try:
+            from homeassistant.components.frontend import DATA_THEMES
+
+            key = DATA_THEMES
+        except ImportError:
+            pass
+
+    themes = hass.data.get(key)
+    if isinstance(themes, dict):
+        return themes
+    fallback = hass.data.get("frontend_themes")
+    return fallback if isinstance(fallback, dict) else None
+
+
+def _get_lovelace_dashboards(hass: HomeAssistant) -> dict[str | None, Any] | None:
+    """Locate HA Lovelace's dashboards dict across HA 2025.12 and 2026.x."""
+    lovelace_key: Any = "lovelace"
+    try:
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+
+        lovelace_key = LOVELACE_DATA
+    except ImportError:
+        pass
+
+    lovelace_data = hass.data.get(lovelace_key)
+    if lovelace_data is None:
+        lovelace_data = hass.data.get("lovelace")
+    if lovelace_data is None:
+        return None
+
+    dashboards = getattr(lovelace_data, "dashboards", None)
+    if isinstance(dashboards, dict):
+        return dashboards
+    if isinstance(lovelace_data, dict) and isinstance(
+        lovelace_data.get("dashboards"), dict
+    ):
+        return lovelace_data["dashboards"]
+    return None
+
+
+def _resolve_car_entities(
+    hass: HomeAssistant, coordinator: Any
+) -> dict[str, str]:
+    """Resolve real HA entity IDs for one StarPilot config entry via entity registry."""
+    entry = coordinator.entry
+    entry_key = entry.unique_id or entry.entry_id
+    prefix = f"{entry_key}_"
+
+    resolved: dict[str, str] = {}
+    try:
+        from homeassistant.helpers import entity_registry as er
+
+        ent_reg = er.async_get(hass)
+        for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+            if ent.disabled_by is not None:
+                continue
+            uid = getattr(ent, "unique_id", "") or ""
+            if uid.startswith(prefix):
+                suffix = uid[len(prefix) :]
+                resolved[suffix] = ent.entity_id
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Unable to read entity registry for StarPilot dashboard: %s", err)
+
+    return resolved
+
+
+def _tile(
+    entity_id: str | None,
+    name: str,
+    color: str,
+    columns: int = 6,
+    *,
+    tap_toggle: bool = False,
+) -> dict[str, Any] | None:
+    if not entity_id:
+        return None
+    card: dict[str, Any] = {
+        "type": "tile",
+        "entity": entity_id,
+        "name": name,
+        "color": color,
+        "grid_options": {"columns": columns},
+    }
+    if tap_toggle:
+        card["tap_action"] = {"action": "toggle"}
+    return card
+
+
+def _gauge(
+    entity_id: str | None,
+    name: str,
+    *,
+    min_val: float,
+    max_val: float,
+    segments: list[dict[str, Any]],
+    columns: int = 6,
+) -> dict[str, Any] | None:
+    if not entity_id:
+        return None
+    return {
+        "type": "gauge",
+        "entity": entity_id,
+        "name": name,
+        "min": min_val,
+        "max": max_val,
+        "needle": True,
+        "segments": segments,
+        "grid_options": {"columns": columns},
+    }
+
+
+def _compact(items: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    return [item for item in items if item is not None]
+
+
+def build_car_view(
+    hass: HomeAssistant,
+    coordinator: Any,
+    *,
+    path: str,
+) -> dict[str, Any]:
+    """Build a modern StarPilot Galaxy Sections view wired to a car's real entity IDs."""
+    e = _resolve_car_entities(hass, coordinator)
+    car_name = (
+        (coordinator.data.device_name if getattr(coordinator, "data", None) else None)
+        or coordinator.entry.title
+        or DASHBOARD_TITLE
+    )
+
+    badges = _compact(
+        [
+            {"type": "entity", "entity": eid, "name": label, "color": color}
+            if (eid := e.get(key))
+            else None
+            for key, label, color in (
+                ("binary_online", "Link", "#5ce8d9"),
+                ("sensor_vehicle_state", "State", "#9d72ff"),
+                ("sensor_battery_voltage", "Battery", "#4de8e8"),
+                ("sensor_active_model", "Model", "#9d72ff"),
+                ("binary_update_available", "Update", "#ffc878"),
+            )
+        ]
+    )
+
+    # Dynamic hero banner referencing the car's exact entity IDs
+    hero_lines = [f'## <ha-icon icon="mdi:star-four-points"></ha-icon> {car_name}']
+    status_parts: list[str] = []
+    if state_id := e.get("sensor_vehicle_state"):
+        status_parts.append(f"**Status:** {{{{ states('{state_id}') | title }}}}")
+    if online_id := e.get("binary_online"):
+        conn_id = e.get("sensor_active_connection")
+        conn_tpl = (
+            f" ({{{{ states('{conn_id}') | replace('_', ' ') | title }}}})"
+            if conn_id
+            else ""
+        )
+        status_parts.append(
+            f"**Link:** {{{{ 'Online' if is_state('{online_id}', 'on') else 'Offline' }}}}{conn_tpl}"
+        )
+    if status_parts:
+        hero_lines.append(" · ".join(status_parts))
+
+    meta_parts: list[str] = []
+    if branch_id := e.get("sensor_software_branch"):
+        meta_parts.append(f"**Branch:** `{{{{ states('{branch_id}') }}}}`")
+    if updater_id := e.get("sensor_updater_status"):
+        meta_parts.append(
+            f"**Updater:** {{{{ states('{updater_id}') | replace('_', ' ') | title }}}}"
+        )
+    if model_id := e.get("sensor_active_model"):
+        meta_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
+    if meta_parts:
+        hero_lines.append(" · ".join(meta_parts))
+
+    # Section 1: Vehicle Command Deck & Navigation
+    sec_vehicle_cards = _compact(
+        [
+            {
+                "type": "markdown",
+                "grid_options": {"columns": 12},
+                "content": "\n\n".join(hero_lines),
+            },
+            {
+                "type": "heading",
+                "heading": "Vehicle & Navigation",
+                "heading_style": "title",
+                "icon": "mdi:car-connected",
+            },
+            _tile(e.get("binary_online"), "Connection", "#5ce8d9"),
+            _tile(e.get("sensor_vehicle_state"), "Vehicle State", "#9d72ff"),
+            _tile(e.get("sensor_active_model"), "Driving Model", "#9d72ff"),
+            _tile(e.get("sensor_navigation_status"), "Navigation", "#4de8e8"),
+            _tile(e.get("sensor_navigation_destination"), "Destination", "#4de8e8", 12),
+            _tile(
+                e.get("button_refresh"), "Refresh Now", "#9d72ff", tap_toggle=True
+            ),
+            _tile(
+                e.get("button_clear_destination"),
+                "Clear Dest",
+                "#ff577b",
+                tap_toggle=True,
+            ),
+            {
+                "type": "map",
+                "default_zoom": 14,
+                "dark_mode": True,
+                "aspect_ratio": "16:9",
+                "grid_options": {"columns": 12},
+                "entities": [{"entity": e["location"]}],
+            }
+            if "location" in e
+            else None,
+        ]
+    )
+
+    # Section 2: Last Drive Insights
+    sec_last_drive_cards = _compact(
+        [
+            {
+                "type": "heading",
+                "heading": "Last Drive Insights",
+                "heading_style": "title",
+                "icon": "mdi:steering",
+            },
+            _gauge(
+                e.get("sensor_last_drive_engaged_percent"),
+                "Engagement",
+                min_val=0,
+                max_val=100,
+                segments=[
+                    {"from": 0, "color": "#ff577b"},
+                    {"from": 40, "color": "#ffc878"},
+                    {"from": 70, "color": "#9d72ff"},
+                    {"from": 85, "color": "#5ce8d9"},
+                ],
+            ),
+            _gauge(
+                e.get("sensor_last_drive_aol_percent"),
+                "Always-On Lateral",
+                min_val=0,
+                max_val=100,
+                segments=[
+                    {"from": 0, "color": "#ff577b"},
+                    {"from": 40, "color": "#ffc878"},
+                    {"from": 70, "color": "#9d72ff"},
+                    {"from": 85, "color": "#4de8e8"},
+                ],
+            ),
+            _tile(e.get("sensor_last_drive_distance"), "Distance", "#9d72ff"),
+            _tile(e.get("sensor_last_drive_duration"), "Duration", "#4de8e8"),
+            _tile(e.get("sensor_last_drive_distracted"), "Distracted", "#ffc878"),
+            _tile(e.get("sensor_last_drive_unresponsive"), "Unresponsive", "#ff577b"),
+            _tile(e.get("sensor_last_drive_model"), "Last Drive Model", "#9d72ff", 12),
+        ]
+    )
+
+    # Section 3: Weekly & All-Time Driving Habits
+    sec_habits_cards = _compact(
+        [
+            {
+                "type": "heading",
+                "heading": "This Week",
+                "heading_style": "title",
+                "icon": "mdi:calendar-week",
+            },
+            _tile(e.get("sensor_week_distance"), "Weekly Distance", "#4de8e8"),
+            _tile(e.get("sensor_week_duration"), "Weekly Time", "#4de8e8"),
+            _tile(e.get("sensor_week_engaged_percent"), "Weekly Engaged", "#5ce8d9"),
+            _tile(e.get("sensor_week_aol_percent"), "Weekly AOL", "#5ce8d9"),
+            _tile(e.get("sensor_week_drives"), "Weekly Drives", "#9d72ff", 12),
+            {
+                "type": "heading",
+                "heading": "All-Time Totals",
+                "heading_style": "subtitle",
+                "icon": "mdi:trophy-outline",
+            },
+            _tile(e.get("sensor_total_distance"), "Total Distance", "#9d72ff"),
+            _tile(e.get("sensor_total_duration"), "Total Time", "#9d72ff"),
+            _tile(e.get("sensor_total_engaged_percent"), "All-Time Engaged", "#5ce8d9"),
+            _tile(e.get("sensor_total_aol_percent"), "All-Time AOL", "#4de8e8"),
+            _tile(e.get("sensor_total_drives"), "Total Drives", "#9d72ff", 12),
+        ]
+    )
+
+    # Section 4: Software & Updates
+    sec_software_cards = _compact(
+        [
+            {
+                "type": "heading",
+                "heading": "Software & Updates",
+                "heading_style": "title",
+                "icon": "mdi:rocket-launch-outline",
+            },
+            _tile(e.get("update_software"), "StarPilot Software", "#9d72ff", 12),
+            _tile(e.get("sensor_updater_status"), "Updater Status", "#4de8e8"),
+            _tile(e.get("sensor_software_branch"), "Branch", "#9d72ff"),
+            _tile(e.get("update_agnos"), "AGNOS OS", "#5ce8d9", 12),
+            _tile(
+                e.get("button_check_updates"),
+                "Check Updates",
+                "#4de8e8",
+                tap_toggle=True,
+            ),
+            _tile(
+                e.get("button_check_and_update"),
+                "Check & Update",
+                "#9d72ff",
+                tap_toggle=True,
+            ),
+        ]
+    )
+
+    # Section 5: Hardware Health & 12V Battery Protection
+    sec_hardware_cards = _compact(
+        [
+            {
+                "type": "heading",
+                "heading": "Hardware & 12V Battery",
+                "heading_style": "title",
+                "icon": "mdi:chip",
+            },
+            _gauge(
+                e.get("sensor_battery_voltage"),
+                "Battery Voltage",
+                min_val=11,
+                max_val=15,
+                segments=[
+                    {"from": 11, "color": "#ff577b"},
+                    {"from": 12.0, "color": "#ffc878"},
+                    {"from": 12.3, "color": "#5ce8d9"},
+                    {"from": 14.8, "color": "#ffc878"},
+                ],
+            ),
+            _gauge(
+                e.get("sensor_storage_used_percent"),
+                "Storage Used",
+                min_val=0,
+                max_val=100,
+                segments=[
+                    {"from": 0, "color": "#5ce8d9"},
+                    {"from": 70, "color": "#ffc878"},
+                    {"from": 85, "color": "#ff577b"},
+                ],
+            ),
+            _tile(e.get("sensor_cpu_temp"), "CPU Temp", "#9d72ff"),
+            _tile(e.get("sensor_gpu_temp"), "GPU Temp", "#4de8e8"),
+            _tile(e.get("sensor_cpu_percent"), "CPU Usage", "#9d72ff"),
+            _tile(e.get("sensor_memory_percent"), "Memory", "#4de8e8"),
+            _tile(e.get("binary_low_voltage_backoff"), "12V Protection", "#ffc878"),
+            _tile(e.get("binary_parked_polling_paused"), "Parked Paused", "#9d72ff"),
+            _tile(e.get("sensor_crash_report_count"), "Crash Reports", "#ff577b"),
+            _tile(e.get("sensor_active_connection"), "Active Route", "#5ce8d9"),
+            {
+                "type": "history-graph",
+                "title": "24h Battery Voltage",
+                "hours_to_show": 24,
+                "grid_options": {"columns": 12},
+                "entities": [
+                    {"entity": e["sensor_battery_voltage"], "name": "Battery (V)"}
+                ],
+            }
+            if "sensor_battery_voltage" in e
+            else None,
+        ]
+    )
+
+    # Section 6: Sentry Mode & Cached Parked Snapshot (never uses camera_view: auto)
+    sec_sentry_cards = _compact(
+        [
+            {
+                "type": "heading",
+                "heading": "Sentry Mode & Parked Camera",
+                "heading_style": "title",
+                "icon": "mdi:shield-car",
+            },
+            _tile(e.get("sensor_sentry_event_count"), "Sentry Events", "#9d72ff"),
+            _tile(e.get("sensor_latest_sentry_event"), "Latest Event", "#ffc878"),
+            _tile(e.get("switch_sentry_motion_alerts"), "Motion Alerts", "#9d72ff"),
+            _tile(e.get("switch_sentry_battery_alerts"), "Battery Alerts", "#4de8e8"),
+            _tile(
+                e.get("button_capture_wide_snapshot"),
+                "Capture Wide Snapshot (Parked Only)",
+                "#9d72ff",
+                12,
+                tap_toggle=True,
+            ),
+            {
+                "type": "picture-entity",
+                "title": "Latest Sentry Photo",
+                "entity": e["latest_sentry_photo"],
+                "show_name": True,
+                "show_state": False,
+                "grid_options": {"columns": 12},
+            }
+            if "latest_sentry_photo" in e
+            else None,
+            {
+                "type": "picture-entity",
+                "title": "Cached Parked Wide Snapshot",
+                "entity": e["camera_wide_snapshot"],
+                "show_name": True,
+                "show_state": False,
+                "grid_options": {"columns": 12},
+            }
+            if "camera_wide_snapshot" in e
+            else None,
+        ]
+    )
+
+    return {
+        "title": car_name,
+        "path": path,
+        "icon": DASHBOARD_ICON,
+        "type": "sections",
+        "max_columns": 3,
+        "dense_section_placement": True,
+        "theme": THEME_NAME,
+        "badges": badges,
+        "sections": [
+            {"type": "grid", "cards": cards}
+            for cards in (
+                sec_vehicle_cards,
+                sec_last_drive_cards,
+                sec_habits_cards,
+                sec_software_cards,
+                sec_hardware_cards,
+                sec_sentry_cards,
+            )
+            if cards
+        ],
+    }
+
+
+def build_dashboard_config(hass: HomeAssistant) -> dict[str, Any]:
+    """Generate the full multi-car StarPilot Lovelace dashboard config dynamically."""
+    coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
+    views: list[dict[str, Any]] = []
+    used_paths: set[str] = set()
+
+    for entry_id, coordinator in coordinators.items():
+        if not bool(
+            coordinator.entry.options.get(
+                CONF_SHOW_SIDEBAR_DASHBOARD, DEFAULT_SHOW_SIDEBAR_DASHBOARD
+            )
+        ):
+            continue
+        raw_name = (
+            (
+                coordinator.data.device_name
+                if getattr(coordinator, "data", None)
+                else None
+            )
+            or coordinator.entry.title
+            or entry_id
+        )
+        base_path = _slugify(raw_name)
+        path = base_path
+        idx = 2
+        while path in used_paths:
+            path = f"{base_path}-{idx}"
+            idx += 1
+        used_paths.add(path)
+        views.append(build_car_view(hass, coordinator, path=path))
+
+    return {
+        "title": DASHBOARD_TITLE,
+        "views": views,
+    }
+
+
+class StarPilotLovelaceDashboard:
+    """Dynamic LovelaceConfig backed by live StarPilot entity registry entries."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self.config: dict[str, Any] = {
+            "url_path": DASHBOARD_URL_PATH,
+            "mode": "yaml",
+            "title": DASHBOARD_TITLE,
+            "icon": DASHBOARD_ICON,
+            "show_in_sidebar": True,
+            "require_admin": False,
+        }
+
+    @property
+    def url_path(self) -> str:
+        return DASHBOARD_URL_PATH
+
+    @property
+    def mode(self) -> str:
+        return "yaml"
+
+    async def async_get_info(self) -> dict[str, Any]:
+        cfg = await self.async_load(False)
+        return {
+            "mode": self.mode,
+            "resources": 0,
+            "views": len(cfg.get("views", [])),
+        }
+
+    async def async_load(self, force: bool) -> dict[str, Any]:  # noqa: ARG002
+        return build_dashboard_config(self.hass)
+
+    async def async_json(self, force: bool) -> Any:
+        cfg = await self.async_load(force)
+        try:
+            from homeassistant.helpers.json import cached_json_fragment
+
+            return cached_json_fragment(cfg)
+        except ImportError:
+            return cfg
+
+    async def async_save(self, config: dict[str, Any]) -> None:  # noqa: ARG002
+        from homeassistant.exceptions import HomeAssistantError
+
+        raise HomeAssistantError(
+            "The built-in StarPilot dashboard is auto-generated from your devices. "
+            "To customize it, create your own dashboard from dashboards/starpilot_dashboard.yaml."
+        )
+
+    async def async_delete(self) -> None:
+        from homeassistant.exceptions import HomeAssistantError
+
+        raise HomeAssistantError(
+            "Disable the sidebar dashboard in the StarPilot integration's Configure options."
+        )
+
+
+def _fire_themes_updated(hass: HomeAssistant) -> None:
+    bus = getattr(hass, "bus", None)
+    if bus is None or not hasattr(bus, "async_fire"):
+        return
+    try:
+        from homeassistant.const import EVENT_THEMES_UPDATED
+
+        event_name = EVENT_THEMES_UPDATED
+    except ImportError:
+        event_name = "themes_updated"
+    bus.async_fire(event_name)
+
+
+def _fire_lovelace_updated(hass: HomeAssistant) -> None:
+    bus = getattr(hass, "bus", None)
+    if bus is None or not hasattr(bus, "async_fire"):
+        return
+    try:
+        from homeassistant.const import EVENT_LOVELACE_UPDATED
+
+        event_name = EVENT_LOVELACE_UPDATED
+    except ImportError:
+        event_name = "lovelace_updated"
+    bus.async_fire(event_name, {"url_path": DASHBOARD_URL_PATH})
+
+
+def async_register_theme(hass: HomeAssistant) -> bool:
+    """Register the built-in StarPilot Galaxy theme into HA's frontend without YAML edits."""
+    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
+
+    def _ensure_theme_present() -> bool:
+        themes = _get_themes_dict(hass)
+        if themes is None:
+            return False
+        if THEME_NAME not in themes:
+            themes[THEME_NAME] = copy.deepcopy(STARPILOT_GALAXY_THEME)
+            state["owns_theme"] = True
+            return True
+        return False
+
+    inserted = _ensure_theme_present()
+    if inserted:
+        _fire_themes_updated(hass)
+
+    # Re-inject after frontend.reload_themes if the user hasn't supplied their own YAML override
+    bus = getattr(hass, "bus", None)
+    if bus is not None and hasattr(bus, "async_listen") and "theme_unsub" not in state:
+        try:
+            from homeassistant.const import EVENT_THEMES_UPDATED
+
+            event_name = EVENT_THEMES_UPDATED
+        except ImportError:
+            event_name = "themes_updated"
+
+        @callback
+        def _on_themes_updated(_event: Event) -> None:
+            if _ensure_theme_present():
+                _fire_themes_updated(hass)
+
+        state["theme_unsub"] = bus.async_listen(event_name, _on_themes_updated)
+
+    return inserted or bool(state.get("owns_theme"))
+
+
+def async_unregister_theme(hass: HomeAssistant) -> None:
+    """Clean up theme listener and remove the built-in theme if owned by StarPilot."""
+    state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
+    if not state:
+        return
+
+    unsub = state.pop("theme_unsub", None)
+    if callable(unsub):
+        unsub()
+
+    if state.pop("owns_theme", False):
+        themes = _get_themes_dict(hass)
+        if themes is not None and THEME_NAME in themes:
+            themes.pop(THEME_NAME, None)
+            _fire_themes_updated(hass)
+
+
+def async_sync_frontend(hass: HomeAssistant) -> None:
+    """Register or remove the built-in StarPilot theme and auto-wired sidebar dashboard."""
+    coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
+    if not coordinators:
+        _async_remove_dashboard(hass)
+        async_unregister_theme(hass)
+        hass.data.pop(_FRONTEND_STATE_KEY, None)
+        return
+
+    try:
+        async_register_theme(hass)
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Skipping built-in StarPilot theme registration: %s", err)
+
+    wants_dashboard = any(
+        bool(
+            coord.entry.options.get(
+                CONF_SHOW_SIDEBAR_DASHBOARD, DEFAULT_SHOW_SIDEBAR_DASHBOARD
+            )
+        )
+        for coord in coordinators.values()
+    )
+
+    if wants_dashboard:
+        try:
+            _async_register_dashboard(hass)
+        except Exception as err:  # pragma: no cover - defensive
+            _LOGGER.debug("Skipping built-in StarPilot dashboard registration: %s", err)
+    else:
+        _async_remove_dashboard(hass)
+
+
+def _async_register_dashboard(hass: HomeAssistant) -> None:
+    dashboards = _get_lovelace_dashboards(hass)
+    if dashboards is None:
+        return
+
+    try:
+        from homeassistant.components import frontend
+    except ImportError:
+        return
+
+    dashboards[DASHBOARD_URL_PATH] = StarPilotLovelaceDashboard(hass)
+    frontend.async_register_built_in_panel(
+        hass,
+        "lovelace",
+        sidebar_title=DASHBOARD_TITLE,
+        sidebar_icon=DASHBOARD_ICON,
+        frontend_url_path=DASHBOARD_URL_PATH,
+        config={"mode": "yaml"},
+        require_admin=False,
+        update=True,
+    )
+    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
+    state["panel_registered"] = True
+    _fire_lovelace_updated(hass)
+
+
+def _async_remove_dashboard(hass: HomeAssistant) -> None:
+    state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
+    dashboards = _get_lovelace_dashboards(hass)
+    if dashboards is not None:
+        dashboards.pop(DASHBOARD_URL_PATH, None)
+
+    if state and state.pop("panel_registered", False):
+        try:
+            from homeassistant.components import frontend
+
+            frontend.async_remove_panel(hass, DASHBOARD_URL_PATH)
+        except Exception as err:  # pragma: no cover - defensive
+            _LOGGER.debug("Unable to remove StarPilot sidebar panel: %s", err)

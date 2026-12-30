@@ -41,12 +41,14 @@ def _install_ha_shims() -> None:
     aiohttp_mod = _make_mod("homeassistant.helpers.aiohttp_client")
     cv_mod = _make_mod("homeassistant.helpers.config_validation")
     dr_mod = _make_mod("homeassistant.helpers.device_registry")
+    er_mod = _make_mod("homeassistant.helpers.entity_registry")
     ep_mod = _make_mod("homeassistant.helpers.entity_platform")
     rs_mod = _make_mod("homeassistant.helpers.restore_state")
     sel_mod = _make_mod("homeassistant.helpers.selector")
     uc_mod = _make_mod("homeassistant.helpers.update_coordinator")
 
     _make_mod("homeassistant.components")
+    fe_mod = _make_mod("homeassistant.components.frontend")
     bin_mod = _make_mod("homeassistant.components.binary_sensor")
     btn_mod = _make_mod("homeassistant.components.button")
     cam_mod = _make_mod("homeassistant.components.camera")
@@ -87,6 +89,8 @@ def _install_ha_shims() -> None:
 
     const_mod.EntityCategory = EntityCategory
     const_mod.PERCENTAGE = "%"
+    const_mod.EVENT_THEMES_UPDATED = "themes_updated"
+    const_mod.EVENT_LOVELACE_UPDATED = "lovelace_updated"
     const_mod.UnitOfElectricPotential = UnitOfElectricPotential
     const_mod.UnitOfLength = UnitOfLength
     const_mod.UnitOfTemperature = UnitOfTemperature
@@ -153,9 +157,40 @@ def _install_ha_shims() -> None:
         async def async_reload(self, entry_id: str) -> None:
             self.reloaded.append(entry_id)
 
+    class Event:
+        def __init__(self, event_type: str, data: dict[str, Any] | None = None) -> None:
+            self.event_type = event_type
+            self.data = dict(data or {})
+
+    class EventBus:
+        def __init__(self) -> None:
+            self._listeners: dict[str, list[Callable[[Event], None]]] = {}
+            self.fired: list[Event] = []
+
+        def async_listen(
+            self, event_type: str, listener: Callable[[Event], None]
+        ) -> Callable[[], None]:
+            self._listeners.setdefault(event_type, []).append(listener)
+
+            def _unsub() -> None:
+                lst = self._listeners.get(event_type, [])
+                if listener in lst:
+                    lst.remove(listener)
+
+            return _unsub
+
+        def async_fire(
+            self, event_type: str, event_data: dict[str, Any] | None = None
+        ) -> None:
+            ev = Event(event_type, event_data)
+            self.fired.append(ev)
+            for listener in list(self._listeners.get(event_type, [])):
+                listener(ev)
+
     class HomeAssistant:
         def __init__(self, time_zone: str = "America/New_York") -> None:
             self.data: dict[str, Any] = {}
+            self.bus = EventBus()
             self.services = ServiceRegistry()
             self.config = types.SimpleNamespace(time_zone=time_zone)
             self.config_entries = ConfigEntriesManager()
@@ -163,6 +198,7 @@ def _install_ha_shims() -> None:
     def callback(func: Callable[..., Any]) -> Callable[..., Any]:
         return func
 
+    core_mod.Event = Event
     core_mod.HomeAssistant = HomeAssistant
     core_mod.ServiceCall = ServiceCall
     core_mod.callback = callback
@@ -330,6 +366,53 @@ def _install_ha_shims() -> None:
 
         def async_get(self, device_id: str) -> _DeviceEntry | None:
             return self._devices.get(device_id)
+
+    @dataclass
+    class _RegistryEntity:
+        entity_id: str
+        unique_id: str
+        config_entry_id: str
+        disabled_by: str | None = None
+
+    class _EntityRegistry:
+        def __init__(self) -> None:
+            self._entries: list[_RegistryEntity] = []
+
+        def register(
+            self,
+            entity_id: str,
+            unique_id: str,
+            config_entry_id: str,
+            *,
+            disabled_by: str | None = None,
+        ) -> None:
+            self._entries.append(
+                _RegistryEntity(entity_id, unique_id, config_entry_id, disabled_by)
+            )
+
+    def _er_async_get(hass: Any) -> _EntityRegistry:
+        return hass.data.setdefault("_entity_registry", _EntityRegistry())
+
+    def _er_entries_for_config_entry(
+        registry: _EntityRegistry, config_entry_id: str
+    ) -> list[_RegistryEntity]:
+        return [e for e in registry._entries if e.config_entry_id == config_entry_id]
+
+    er_mod.async_get = _er_async_get
+    er_mod.async_entries_for_config_entry = _er_entries_for_config_entry
+
+    def _register_panel(
+        hass: Any, component_name: str, **kwargs: Any
+    ) -> None:
+        panels = hass.data.setdefault("frontend_panels", {})
+        panels[kwargs["frontend_url_path"]] = {"component": component_name, **kwargs}
+
+    def _remove_panel(hass: Any, frontend_url_path: str) -> None:
+        hass.data.get("frontend_panels", {}).pop(frontend_url_path, None)
+
+    fe_mod.DATA_THEMES = "frontend_themes"
+    fe_mod.async_register_built_in_panel = _register_panel
+    fe_mod.async_remove_panel = _remove_panel
 
     def _dr_async_get(hass: Any) -> _DeviceRegistry:
         reg = getattr(hass, "_device_registry", None)

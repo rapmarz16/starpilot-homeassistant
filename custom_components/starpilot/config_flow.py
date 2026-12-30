@@ -56,6 +56,7 @@ from .const import (
     CONF_PARKED_SCAN_INTERVAL,
     CONF_PASSWORD,
     CONF_PORT,
+    CONF_SHOW_SIDEBAR_DASHBOARD,
     CONN_FIRESTAR,
     CONN_LOCAL,
     CONN_TAILSCALE,
@@ -70,6 +71,7 @@ from .const import (
     DEFAULT_OFFLINE_SCAN_INTERVAL,
     DEFAULT_PARKED_POLL_MODE,
     DEFAULT_PARKED_SCAN_INTERVAL,
+    DEFAULT_SHOW_SIDEBAR_DASHBOARD,
     DOMAIN,
     FALLBACK_NONE,
     PARKED_MODE_HEARTBEAT_ONLY,
@@ -799,6 +801,14 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
                     default=bool(
                         opts.get(
                             CONF_ENABLE_SENTRY_POLLING, DEFAULT_ENABLE_SENTRY_POLLING
+                        )
+                    ),
+                ): BooleanSelector(),
+                vol.Required(
+                    CONF_SHOW_SIDEBAR_DASHBOARD,
+                    default=bool(
+                        opts.get(
+                            CONF_SHOW_SIDEBAR_DASHBOARD, DEFAULT_SHOW_SIDEBAR_DASHBOARD
                         )
                     ),
                 ): BooleanSelector(),

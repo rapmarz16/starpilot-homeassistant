@@ -42,6 +42,7 @@ CONF_PARKED_SCAN_INTERVAL: Final = "parked_scan_interval"
 CONF_OFFLINE_SCAN_INTERVAL: Final = "offline_scan_interval"
 CONF_LOW_VOLTAGE_THRESHOLD: Final = "low_voltage_threshold"
 CONF_ENABLE_SENTRY_POLLING: Final = "enable_sentry_polling"
+CONF_SHOW_SIDEBAR_DASHBOARD: Final = "show_sidebar_dashboard"
 
 # Parked polling modes
 PARKED_MODE_NORMAL: Final = "normal"
@@ -56,6 +57,7 @@ DEFAULT_PARKED_SCAN_INTERVAL: Final = 600
 DEFAULT_OFFLINE_SCAN_INTERVAL: Final = 120
 DEFAULT_LOW_VOLTAGE_THRESHOLD: Final = 12.0
 DEFAULT_ENABLE_SENTRY_POLLING: Final = True
+DEFAULT_SHOW_SIDEBAR_DASHBOARD: Final = True
 
 # Battery protection & reliability guardrails
 PAUSE_VOLTAGE_CHECK_INTERVAL: Final = 1800  # 30 min slow 12V safety check in pause mode

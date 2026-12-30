@@ -84,7 +84,8 @@
           "parked_scan_interval": "Parked poll interval (seconds)",
           "offline_scan_interval": "Offline retry interval (seconds)",
           "low_voltage_threshold": "Low 12V battery backoff threshold (volts)",
-          "enable_sentry_polling": "Poll Sentry Mode events & notifications"
+          "enable_sentry_polling": "Poll Sentry Mode events & notifications",
+          "show_sidebar_dashboard": "Show built-in StarPilot Galaxy dashboard in sidebar"
         }
       }
     }
