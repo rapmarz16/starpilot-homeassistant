@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     LOW_VOLTAGE_MIN_INTERVAL,
     MAX_POST_DRIVE_RETRIES,
+    MIN_12V_BUS_VOLTAGE,
     PARKED_MODE_HEARTBEAT_ONLY,
     PARKED_MODE_NORMAL,
     PARKED_MODE_PAUSE,
@@ -345,9 +346,10 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             self._apply_system_summary(summary, now_mono)
 
         voltage = self._cached.system_summary.get("batteryVoltage")
+        # Readings <= 7.5V indicate 5V USB-C bench/accessory power, not a 12V vehicle battery.
         low_voltage = (
             isinstance(voltage, (int, float))
-            and voltage > 0
+            and voltage > MIN_12V_BUS_VOLTAGE
             and voltage < self.low_voltage_threshold
         )
         self._cached.low_voltage_backoff = low_voltage

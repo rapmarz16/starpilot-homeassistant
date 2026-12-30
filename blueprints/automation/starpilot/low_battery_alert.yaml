@@ -41,6 +41,7 @@ mode: single
 trigger:
   - platform: numeric_state
     entity_id: !input battery_voltage_sensor
+    above: 7.5
     below: !input voltage_threshold
     for:
       minutes: !input duration_minutes

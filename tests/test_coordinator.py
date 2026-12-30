@@ -191,7 +191,13 @@ async def test_pause_mode_still_checks_voltage_periodically_and_lengthens_backof
     assert coord.data.parked_polling_paused is True
     assert client.calls == ["device_state"]
 
-    # Simulate 30+ minutes elapsed and battery dropped to 11.75V
+    # Simulate 30+ minutes elapsed and USB-C 5.05V bench power -> should NOT trigger 12V backoff!
+    coord._last_voltage_check = time.monotonic() - (PAUSE_VOLTAGE_CHECK_INTERVAL + 10)
+    client.system_summary = {**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 5.05}
+    await coord.async_request_refresh()
+    assert coord.data.low_voltage_backoff is False
+
+    # Simulate 30+ minutes elapsed and 12V car battery dropped to 11.75V -> triggers backoff
     coord._last_voltage_check = time.monotonic() - (PAUSE_VOLTAGE_CHECK_INTERVAL + 10)
     client.system_summary = dict(SYSTEM_SUMMARY_LOW_BATTERY)
     client.calls.clear()

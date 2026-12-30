@@ -60,6 +60,7 @@ DEFAULT_ENABLE_SENTRY_POLLING: Final = True
 # Battery protection & reliability guardrails
 PAUSE_VOLTAGE_CHECK_INTERVAL: Final = 1800  # 30 min slow 12V safety check in pause mode
 LOW_VOLTAGE_MIN_INTERVAL: Final = 1800  # At least 30 min between polls during low-12V backoff
+MIN_12V_BUS_VOLTAGE: Final = 7.5  # Readings <= 7.5V are 5V USB power, not a 12V car battery
 STALE_VOLTAGE_MAX_AGE: Final = 3600  # Block camera snapshots if 12V reading is older than 60 min
 MAX_POST_DRIVE_RETRIES: Final = 5  # Bounded drive_stats retries while analysis runs
 TICK_DEADLINE_SECONDS: Final = 25.0  # Overall time cap for one coordinator tick

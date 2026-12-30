@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import StarPilotConfigEntry
+from .const import MIN_12V_BUS_VOLTAGE
 from .coordinator import StarPilotData, StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
 
@@ -331,6 +332,14 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=2,
         icon="mdi:car-battery",
         value_fn=lambda d: d.system_summary.get("batteryVoltage"),
+        attrs_fn=lambda d: {
+            "power_source": "vehicle_12v"
+            if d.system_summary["batteryVoltage"] > MIN_12V_BUS_VOLTAGE
+            else "usb_5v"
+        }
+        if isinstance(d.system_summary.get("batteryVoltage"), (int, float))
+        and d.system_summary["batteryVoltage"] > 0
+        else None,
         persist_offline=True,
     ),
     StarPilotSensorEntityDescription(
