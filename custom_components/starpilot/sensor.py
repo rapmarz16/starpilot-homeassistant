@@ -1,0 +1,659 @@
+"""Sensor platform for the StarPilot integration."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from homeassistant.components.sensor import (
+    RestoreSensor,
+    SensorDeviceClass,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    EntityCategory,
+    PERCENTAGE,
+    UnitOfElectricPotential,
+    UnitOfLength,
+    UnitOfTemperature,
+    UnitOfTime,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from . import StarPilotConfigEntry
+from .coordinator import StarPilotData, StarPilotDataUpdateCoordinator
+from .entity import StarPilotEntity
+
+
+def _meters_to_km(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return round(float(value) / 1000.0, 2)
+    return None
+
+
+def _seconds_to_minutes(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return round(float(value) / 60.0, 1)
+    return None
+
+
+def _total_engaged_percent(data: StarPilotData) -> float | None:
+    totals = data.drive_stats.get("totals", {})
+    dur = totals.get("durationSeconds")
+    eng = totals.get("engagedSeconds")
+    if isinstance(dur, (int, float)) and dur > 0 and isinstance(eng, (int, float)):
+        return round(100.0 * float(eng) / float(dur), 1)
+    return None
+
+
+def _storage_percent(storage: dict[str, Any] | None) -> float | None:
+    if not isinstance(storage, dict):
+        return None
+    used = storage.get("usedGiB")
+    total = storage.get("totalGiB")
+    if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+        return round(100.0 * float(used) / float(total), 1)
+    return None
+
+
+def _resolve_active_model(data: StarPilotData) -> str | None:
+    models = data.model_status
+    if not isinstance(models, dict) or not models:
+        return None
+    model_id = models.get("loadedId") or models.get("requestedId")
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    catalog = models.get("catalog")
+    if isinstance(catalog, list):
+        for item in catalog:
+            if isinstance(item, dict) and item.get("id") == model_id:
+                name = item.get("name")
+                if isinstance(name, str) and name:
+                    return name
+    return model_id
+
+
+def _latest_sentry_event(data: StarPilotData) -> dict[str, Any] | None:
+    events = data.sentry_events.get("events")
+    if not isinstance(events, list) or not events:
+        return None
+    valid = [e for e in events if isinstance(e, dict)]
+    if not valid:
+        return None
+    return max(valid, key=lambda e: int(e.get("systemTimeMs") or 0))
+
+
+def _nav_state_value(data: StarPilotData) -> str | None:
+    nav = data.navigation_status
+    if not isinstance(nav, dict) or not nav:
+        return None
+    if isinstance(nav.get("status"), str) and nav["status"]:
+        return nav["status"]
+    if nav.get("destination"):
+        return "guiding"
+    return "idle"
+
+
+@dataclass(frozen=True, kw_only=True)
+class StarPilotSensorEntityDescription(SensorEntityDescription):
+    """Describe a StarPilot sensor entity."""
+
+    value_fn: Callable[[StarPilotData], Any]
+    attrs_fn: Callable[[StarPilotData], dict[str, Any] | None] | None = None
+    persist_offline: bool = True
+
+
+SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
+    # --- Device / Connectivity status ---
+    StarPilotSensorEntityDescription(
+        key="vehicle_state",
+        translation_key="vehicle_state",
+        icon="mdi:car-connected",
+        value_fn=lambda d: d.vehicle_state,
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="active_connection",
+        translation_key="active_connection",
+        icon="mdi:lan-connect",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.active_endpoint,
+        persist_offline=True,
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_seen",
+        translation_key="last_seen",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.last_seen,
+        persist_offline=True,
+    ),
+    # --- Pillar 1: Driving Insights & Habits ---
+    StarPilotSensorEntityDescription(
+        key="total_distance",
+        translation_key="total_distance",
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        suggested_display_precision=1,
+        icon="mdi:map-marker-distance",
+        value_fn=lambda d: _meters_to_km(
+            d.drive_stats.get("totals", {}).get("distanceMeters")
+        ),
+        attrs_fn=lambda d: {
+            "personal_records": d.drive_stats.get("records"),
+            "models": d.drive_stats.get("models"),
+            "analysis_state": d.drive_stats.get("analysis", {}).get("state"),
+            "cached_routes": d.drive_stats.get("coverage", {}).get("cachedRoutes"),
+        }
+        if d.drive_stats
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="total_duration",
+        translation_key="total_duration",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_display_precision=1,
+        icon="mdi:clock-outline",
+        value_fn=lambda d: _seconds_to_minutes(
+            d.drive_stats.get("totals", {}).get("durationSeconds")
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="total_drives",
+        translation_key="total_drives",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:counter",
+        value_fn=lambda d: d.drive_stats.get("totals", {}).get("drives"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="total_engaged_percent",
+        translation_key="total_engaged_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:steering",
+        value_fn=_total_engaged_percent,
+    ),
+    StarPilotSensorEntityDescription(
+        key="total_aol_percent",
+        translation_key="total_aol_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:road-variant",
+        value_fn=lambda d: d.drive_stats.get("totals", {}).get("aolPercent"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="week_distance",
+        translation_key="week_distance",
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        suggested_display_precision=1,
+        icon="mdi:calendar-week",
+        value_fn=lambda d: _meters_to_km(
+            d.drive_stats.get("week", {}).get("distanceMeters")
+        ),
+        attrs_fn=lambda d: {"daily": d.drive_stats.get("week", {}).get("days")}
+        if d.drive_stats.get("week")
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="week_duration",
+        translation_key="week_duration",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_display_precision=1,
+        icon="mdi:timer-outline",
+        value_fn=lambda d: _seconds_to_minutes(
+            d.drive_stats.get("week", {}).get("durationSeconds")
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="week_drives",
+        translation_key="week_drives",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:car-multiple",
+        value_fn=lambda d: d.drive_stats.get("week", {}).get("drives"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="week_engaged_percent",
+        translation_key="week_engaged_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:steering",
+        value_fn=lambda d: d.drive_stats.get("week", {}).get("engagedPercent"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="week_aol_percent",
+        translation_key="week_aol_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:road-variant",
+        value_fn=lambda d: d.drive_stats.get("week", {}).get("aolPercent"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_distance",
+        translation_key="last_drive_distance",
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        suggested_display_precision=2,
+        icon="mdi:map-marker-path",
+        value_fn=lambda d: _meters_to_km(
+            (d.drive_stats.get("lastDrive") or {}).get("distanceMeters")
+        ),
+        attrs_fn=lambda d: {
+            "route_id": d.drive_stats["lastDrive"].get("routeId"),
+            "start_time": datetime.fromtimestamp(
+                d.drive_stats["lastDrive"]["startTime"], timezone.utc
+            ).isoformat()
+            if isinstance(d.drive_stats["lastDrive"].get("startTime"), (int, float))
+            else None,
+            "end_time": datetime.fromtimestamp(
+                d.drive_stats["lastDrive"]["endTime"], timezone.utc
+            ).isoformat()
+            if isinstance(d.drive_stats["lastDrive"].get("endTime"), (int, float))
+            else None,
+            "complete": d.drive_stats["lastDrive"].get("complete"),
+            "model": d.drive_stats["lastDrive"].get("model"),
+        }
+        if isinstance(d.drive_stats.get("lastDrive"), dict)
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_duration",
+        translation_key="last_drive_duration",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_display_precision=1,
+        icon="mdi:timer",
+        value_fn=lambda d: _seconds_to_minutes(
+            (d.drive_stats.get("lastDrive") or {}).get("durationSeconds")
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_engaged_percent",
+        translation_key="last_drive_engaged_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:steering",
+        value_fn=lambda d: (d.drive_stats.get("lastDrive") or {}).get(
+            "engagedPercent"
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_aol_percent",
+        translation_key="last_drive_aol_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        icon="mdi:road-variant",
+        value_fn=lambda d: (d.drive_stats.get("lastDrive") or {}).get("aolPercent"),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_distracted",
+        translation_key="last_drive_distracted",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:eye-off-outline",
+        value_fn=lambda d: (d.drive_stats.get("lastDrive") or {}).get(
+            "distractedMoments"
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_unresponsive",
+        translation_key="last_drive_unresponsive",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:alert-circle-outline",
+        value_fn=lambda d: (d.drive_stats.get("lastDrive") or {}).get(
+            "unresponsiveMoments"
+        ),
+    ),
+    StarPilotSensorEntityDescription(
+        key="last_drive_model",
+        translation_key="last_drive_model",
+        icon="mdi:brain",
+        value_fn=lambda d: (d.drive_stats.get("lastDrive") or {}).get("model"),
+    ),
+    # --- Pillar 2: Device & Vehicle Health ---
+    StarPilotSensorEntityDescription(
+        key="battery_voltage",
+        translation_key="battery_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        suggested_display_precision=2,
+        icon="mdi:car-battery",
+        value_fn=lambda d: d.system_summary.get("batteryVoltage"),
+        persist_offline=True,
+    ),
+    StarPilotSensorEntityDescription(
+        key="cpu_temp",
+        translation_key="cpu_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.system_summary.get("vitals", {}).get("cpuTempC"),
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="gpu_temp",
+        translation_key="gpu_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.system_summary.get("vitals", {}).get("gpuTempC"),
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="hotspot_temp",
+        translation_key="hotspot_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.system_summary.get("vitals", {}).get("hotspotTempC"),
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="cpu_percent",
+        translation_key="cpu_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:cpu-64-bit",
+        value_fn=lambda d: d.system_summary.get("cpuPercent"),
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="memory_percent",
+        translation_key="memory_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:memory",
+        value_fn=lambda d: d.system_summary.get("memory", {}).get("percent"),
+        attrs_fn=lambda d: {
+            "used_mib": d.system_summary.get("memory", {}).get("usedMiB"),
+            "available_mib": d.system_summary.get("memory", {}).get("availableMiB"),
+            "total_mib": d.system_summary.get("memory", {}).get("totalMiB"),
+        }
+        if d.system_summary.get("memory")
+        else None,
+        persist_offline=False,
+    ),
+    StarPilotSensorEntityDescription(
+        key="storage_used_percent",
+        translation_key="storage_used_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:harddisk",
+        value_fn=lambda d: _storage_percent(d.system_summary.get("storage")),
+        attrs_fn=lambda d: {
+            "used_gib": d.system_summary["storage"].get("usedGiB"),
+            "free_gib": d.system_summary["storage"].get("freeGiB"),
+            "total_gib": d.system_summary["storage"].get("totalGiB"),
+        }
+        if isinstance(d.system_summary.get("storage"), dict)
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="recording_storage_used_percent",
+        translation_key="recording_storage_used_percent",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:sd",
+        value_fn=lambda d: _storage_percent(
+            d.system_summary.get("recordingStorage")
+        ),
+        attrs_fn=lambda d: {
+            "used_gib": d.system_summary["recordingStorage"].get("usedGiB"),
+            "free_gib": d.system_summary["recordingStorage"].get("freeGiB"),
+            "total_gib": d.system_summary["recordingStorage"].get("totalGiB"),
+        }
+        if isinstance(d.system_summary.get("recordingStorage"), dict)
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="active_model",
+        translation_key="active_model",
+        icon="mdi:brain",
+        value_fn=_resolve_active_model,
+        attrs_fn=lambda d: {
+            "loaded_id": d.model_status.get("loadedId"),
+            "requested_id": d.model_status.get("requestedId"),
+            "variant": d.model_status.get("variant"),
+            "health": d.model_status.get("health"),
+            "pending_next_start": d.model_status.get("pendingNextStart"),
+        }
+        if d.model_status
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="software_branch",
+        translation_key="software_branch",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:source-branch",
+        value_fn=lambda d: d.software_status.get("installed", {}).get("branch"),
+        attrs_fn=lambda d: {
+            "version": d.software_status.get("installed", {}).get("version"),
+            "display_version": d.software_status.get("installed", {}).get(
+                "displayVersion"
+            ),
+            "commit": d.software_status.get("installed", {}).get("commit"),
+            "target_branch": d.software_status.get("updater", {}).get("targetBranch"),
+            "updater_state": d.software_status.get("updater", {}).get("state"),
+        }
+        if d.software_status
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="crash_report_count",
+        translation_key="crash_report_count",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:bug-outline",
+        value_fn=lambda d: d.crash_reports.get("reportCount"),
+        attrs_fn=lambda d: {
+            "storage_bytes": d.crash_reports.get("storageBytes"),
+            "latest_report": d.crash_reports["reports"][0].get("name")
+            if isinstance(d.crash_reports.get("reports"), list)
+            and d.crash_reports["reports"]
+            else None,
+        }
+        if d.crash_reports
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="map_status",
+        translation_key="map_status",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:map-check-outline",
+        value_fn=lambda d: d.map_status.get("state"),
+        attrs_fn=lambda d: {
+            "road_status": d.map_status.get("roadStatus"),
+            "gps_source": d.map_status.get("gpsSource"),
+            "tile_loaded": d.map_status.get("tileLoaded"),
+            "offline_operation": d.map_operation or None,
+        }
+        if d.map_status
+        else None,
+    ),
+    # --- Pillar 3: Navigation ---
+    StarPilotSensorEntityDescription(
+        key="navigation_status",
+        translation_key="navigation_status",
+        icon="mdi:navigation-variant-outline",
+        value_fn=_nav_state_value,
+        attrs_fn=lambda d: {
+            "enabled": d.navigation_status.get("enabled"),
+            "active_route_source": d.navigation_status.get("activeRouteSource"),
+            "turn_slowdown_percent": d.navigation_status.get("turnSlowdownPercent"),
+            "instruction": d.navigation_status.get("instruction"),
+        }
+        if d.navigation_status
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="navigation_destination",
+        translation_key="navigation_destination",
+        icon="mdi:map-marker-star",
+        value_fn=lambda d: (
+            d.navigation_status.get("destination", {}).get("name")
+            if isinstance(d.navigation_status.get("destination"), dict)
+            else None
+        ),
+        attrs_fn=lambda d: {
+            "latitude": d.navigation_status["destination"].get("latitude"),
+            "longitude": d.navigation_status["destination"].get("longitude"),
+            "address": d.navigation_status["destination"].get("address"),
+        }
+        if isinstance(d.navigation_status.get("destination"), dict)
+        else None,
+    ),
+    # --- Pillar 4: Sentry Mode ---
+    StarPilotSensorEntityDescription(
+        key="sentry_event_count",
+        translation_key="sentry_event_count",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:shield-car",
+        value_fn=lambda d: (
+            len(d.sentry_events["events"])
+            if isinstance(d.sentry_events.get("events"), list)
+            else None
+        ),
+        attrs_fn=lambda d: {
+            "storage_bytes": d.sentry_events.get("storageBytes"),
+            "capacity": d.sentry_events.get("capacity"),
+            "warnings": sum(
+                1
+                for e in d.sentry_events.get("events", [])
+                if isinstance(e, dict) and e.get("kind") == "warning"
+            ),
+            "alarms": sum(
+                1
+                for e in d.sentry_events.get("events", [])
+                if isinstance(e, dict) and e.get("kind") == "alarm"
+            ),
+            "battery_events": sum(
+                1
+                for e in d.sentry_events.get("events", [])
+                if isinstance(e, dict) and e.get("kind") == "battery"
+            ),
+        }
+        if d.sentry_events
+        else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="latest_sentry_event",
+        translation_key="latest_sentry_event",
+        icon="mdi:shield-alert-outline",
+        value_fn=lambda d: (
+            (_latest_sentry_event(d) or {}).get("kind")
+        ),
+        attrs_fn=lambda d: (
+            {
+                "event_id": ev.get("eventId"),
+                "timestamp": datetime.fromtimestamp(
+                    ev["systemTimeMs"] / 1000.0, timezone.utc
+                ).isoformat()
+                if isinstance(ev.get("systemTimeMs"), (int, float))
+                else None,
+                "images": ev.get("images", []),
+                "simulated": ev.get("simulated", False),
+            }
+            if (ev := _latest_sentry_event(d)) is not None
+            else None
+        ),
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: StarPilotConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up StarPilot sensors from a config entry."""
+    coordinator = entry.runtime_data
+    async_add_entities(
+        StarPilotSensor(coordinator, description)
+        for description in SENSOR_DESCRIPTIONS
+    )
+
+
+class StarPilotSensor(StarPilotEntity, RestoreSensor):
+    """Representation of a StarPilot sensor with offline state restoration."""
+
+    entity_description: StarPilotSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: StarPilotDataUpdateCoordinator,
+        description: StarPilotSensorEntityDescription,
+    ) -> None:
+        super().__init__(coordinator, f"sensor_{description.key}")
+        self.entity_description = description
+        self._restored_value: Any = None
+        self._restored_attrs: dict[str, Any] = {}
+
+    async def async_added_to_hass(self) -> None:
+        """Restore last-known value across HA restarts when the car is powered off."""
+        await super().async_added_to_hass()
+        if not self.entity_description.persist_offline:
+            return
+        last_sensor_data = await self.async_get_last_sensor_data()
+        if last_sensor_data is not None and last_sensor_data.native_value is not None:
+            self._restored_value = last_sensor_data.native_value
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.attributes:
+            self._restored_attrs = dict(last_state.attributes)
+
+    @property
+    def native_value(self) -> Any:
+        """Return live coordinator value, falling back to restored value while offline."""
+        data = self.coordinator.data
+        if data is not None:
+            val = self.entity_description.value_fn(data)
+            if val is not None:
+                return val
+            if not self.entity_description.persist_offline:
+                return None
+        if self.entity_description.persist_offline:
+            return self._restored_value
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return extra attributes if defined."""
+        if self.entity_description.attrs_fn is None:
+            return None
+        data = self.coordinator.data
+        if data is not None:
+            attrs = self.entity_description.attrs_fn(data)
+            if attrs is not None:
+                return {k: v for k, v in attrs.items() if v is not None}
+        return None

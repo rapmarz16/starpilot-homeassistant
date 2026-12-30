@@ -1,0 +1,68 @@
+blueprint:
+  name: StarPilot — Sentry Mode Alert with Photo
+  description: >
+    Send a mobile notification with the latest Sentry Mode photo (and optionally
+    run an extra action such as turning on driveway/garage lights) whenever a new
+    Sentry event is detected.
+  domain: automation
+  input:
+    latest_sentry_sensor:
+      name: Latest Sentry event sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    sentry_image_entity:
+      name: Latest Sentry photo entity
+      selector:
+        entity:
+          domain: image
+          integration: starpilot
+    alarm_only:
+      name: Only trigger on alarms (ignore warnings)
+      default: false
+      selector:
+        boolean:
+    notify_service:
+      name: Notification service
+      description: e.g. notify.mobile_app_my_phone
+      default: notify.notify
+      selector:
+        text:
+    extra_actions:
+      name: Optional extra actions (e.g. turn on driveway lights)
+      default: []
+      selector:
+        action:
+
+mode: single
+
+trigger:
+  - platform: state
+    entity_id: !input latest_sentry_sensor
+    attribute: event_id
+
+condition:
+  - condition: template
+    value_template: >
+      {% set kind = trigger.to_state.state if trigger.to_state else '' %}
+      {% set eid = trigger.to_state.attributes.get('event_id') if trigger.to_state else '' %}
+      {% set old_eid = trigger.from_state.attributes.get('event_id') if trigger.from_state else '' %}
+      {{ eid not in (none, '') and eid != old_eid and (not alarm_only or kind == 'alarm') }}
+
+variables:
+  alarm_only: !input alarm_only
+  sentry_sensor: !input latest_sentry_sensor
+  sentry_image: !input sentry_image_entity
+
+action:
+  - service: !input notify_service
+    data:
+      title: "StarPilot Sentry {{ states(sentry_sensor) | title }}"
+      message: >
+        Sentry {{ states(sentry_sensor) }} detected at
+        {{ state_attr(sentry_sensor, 'timestamp') | default('just now', true) }}.
+      data:
+        entity_id: "{{ sentry_image }}"
+  - choose: []
+    default: !input extra_actions

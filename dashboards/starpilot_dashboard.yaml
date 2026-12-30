@@ -1,0 +1,94 @@
+# Sample Lovelace Dashboard for StarPilot Home Assistant Integration
+# Replace `starpilot` entity prefixes below with your device's entity prefix if renamed.
+title: StarPilot
+views:
+  - title: Overview
+    path: starpilot
+    icon: mdi:car-cruise-control
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Vehicle & Connection Status
+            show_header_toggle: false
+            entities:
+              - entity: binary_sensor.starpilot_online
+              - entity: sensor.starpilot_vehicle_state
+              - entity: sensor.starpilot_active_connection
+              - entity: sensor.starpilot_last_seen
+              - entity: sensor.starpilot_active_driving_model
+              - entity: sensor.starpilot_navigation_destination
+              - entity: button.starpilot_refresh_now
+
+          - type: map
+            title: Vehicle Location
+            default_zoom: 14
+            entities:
+              - entity: device_tracker.starpilot_location
+
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Last Drive Insights
+            entities:
+              - entity: sensor.starpilot_last_drive_distance
+              - entity: sensor.starpilot_last_drive_duration
+              - entity: sensor.starpilot_last_drive_engagement
+              - entity: sensor.starpilot_last_drive_always_on_lateral
+              - entity: sensor.starpilot_last_drive_distracted_moments
+              - entity: sensor.starpilot_last_drive_unresponsive_moments
+              - entity: sensor.starpilot_last_drive_model
+
+          - type: entities
+            title: Weekly & All-Time Driving Stats
+            entities:
+              - entity: sensor.starpilot_weekly_distance
+              - entity: sensor.starpilot_weekly_drive_time
+              - entity: sensor.starpilot_weekly_drives
+              - entity: sensor.starpilot_weekly_engagement
+              - entity: sensor.starpilot_weekly_always_on_lateral
+              - type: divider
+              - entity: sensor.starpilot_total_distance
+              - entity: sensor.starpilot_total_drive_time
+              - entity: sensor.starpilot_total_drives
+              - entity: sensor.starpilot_all_time_engagement
+              - entity: sensor.starpilot_all_time_always_on_lateral
+
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Hardware Health & Updates
+            entities:
+              - entity: sensor.starpilot_car_battery_voltage
+              - entity: binary_sensor.starpilot_low_voltage_battery_protection
+              - entity: binary_sensor.starpilot_parked_polling_paused
+              - entity: sensor.starpilot_cpu_temperature
+              - entity: sensor.starpilot_gpu_temperature
+              - entity: sensor.starpilot_internal_storage_used
+              - entity: sensor.starpilot_recording_ssd_used
+              - entity: sensor.starpilot_crash_reports
+              - type: divider
+              - entity: update.starpilot_starpilot_software
+              - entity: update.starpilot_agnos_os
+              - entity: button.starpilot_check_for_updates
+
+          - type: entities
+            title: Sentry Mode
+            entities:
+              - entity: sensor.starpilot_sentry_events
+              - entity: sensor.starpilot_latest_sentry_event
+              - entity: switch.starpilot_sentry_motion_alerts
+              - entity: switch.starpilot_sentry_battery_alerts
+
+          - type: picture-entity
+            title: Latest Sentry Photo
+            entity: image.starpilot_latest_sentry_photo
+            show_name: false
+            show_state: false
+
+          - type: picture-entity
+            title: Wide Road Camera (On-Demand Parked Snapshot)
+            entity: camera.starpilot_wide_road_camera_parked_snapshot
+            camera_view: auto
+            show_name: false
+            show_state: false

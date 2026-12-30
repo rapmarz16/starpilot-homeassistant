@@ -1,0 +1,161 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to StarPilot",
+        "description": "Choose how Home Assistant should connect to your StarPilot Galaxy server. Firestar Link works from anywhere with zero extra setup on your comma device.",
+        "data": {
+          "connection_mode": "Primary connection mode"
+        }
+      },
+      "firestar": {
+        "title": "Firestar Link Connection",
+        "description": "Enter your Galaxy Firestar Link URL (e.g. https://galaxy.firestar.link/<slug>) or 16-character slug and your Galaxy password.",
+        "data": {
+          "firestar_url": "Firestar Link URL or slug",
+          "password": "Galaxy password",
+          "fallback_mode": "Optional fallback connection"
+        }
+      },
+      "local": {
+        "title": "Local LAN Connection",
+        "description": "Connect directly to Galaxy on your home Wi-Fi (galaxy.local or LAN IP on port 8082). Leave password blank if Galaxy local password is not enabled.",
+        "data": {
+          "host": "Host or IP address",
+          "port": "Port",
+          "password": "Galaxy password (optional on LAN)",
+          "fallback_mode": "Optional fallback connection"
+        }
+      },
+      "tailscale": {
+        "title": "Tailscale Connection",
+        "description": "Enter your comma device's literal Tailscale IPv4 address (100.x.y.z) and Galaxy password. Tailscale requires a Galaxy password.",
+        "data": {
+          "host": "Tailscale IPv4 address",
+          "port": "Port",
+          "password": "Galaxy password",
+          "fallback_mode": "Optional fallback connection"
+        }
+      },
+      "fallback": {
+        "title": "Fallback Connection",
+        "description": "Configure the secondary connection endpoint used automatically if the primary endpoint is unreachable.",
+        "data": {
+          "fallback_firestar_url": "Fallback Firestar Link URL or slug",
+          "fallback_host": "Fallback host or IP",
+          "fallback_port": "Fallback port"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate StarPilot",
+        "description": "Galaxy rejected the saved credentials. Enter your updated Galaxy password (and Firestar Link URL if re-paired).",
+        "data": {
+          "firestar_url": "Firestar Link URL or slug",
+          "password": "Galaxy password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach StarPilot Galaxy. Make sure your comma device is powered on and connected.",
+      "invalid_auth": "Invalid Galaxy password or unpaired Firestar Link.",
+      "invalid_firestar_url": "Enter a valid https://galaxy.firestar.link/<slug> URL or 16-character slug.",
+      "invalid_host": "Enter a valid hostname (e.g. galaxy.local) or IP address.",
+      "invalid_tailscale_ip": "Tailscale requires a literal IPv4 address (e.g. 100.x.y.z).",
+      "unknown": "Unexpected error while connecting to StarPilot."
+    },
+    "abort": {
+      "already_configured": "This StarPilot device is already configured.",
+      "cannot_connect": "Discovered device could not be reached.",
+      "reauth_successful": "Reauthentication succeeded.",
+      "reconfigure_successful": "Configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "StarPilot Polling & Battery Protection",
+        "description": "Tune how often Home Assistant polls your device while driving, parked, or offline. Battery-safe defaults protect comma-power 12V batteries from drain.",
+        "data": {
+          "active_scan_interval": "Active / driving poll interval (seconds)",
+          "heavy_scan_interval": "Drive stats & updates refresh interval while driving (seconds)",
+          "parked_poll_mode": "Parked polling policy",
+          "parked_scan_interval": "Parked poll interval (seconds)",
+          "offline_scan_interval": "Offline retry interval (seconds)",
+          "low_voltage_threshold": "Low 12V battery backoff threshold (volts)",
+          "enable_sentry_polling": "Poll Sentry Mode events & notifications"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "online": { "name": "Online" },
+      "driving": { "name": "Driving" },
+      "update_available": { "name": "Update available" },
+      "low_voltage_backoff": { "name": "Low-voltage battery protection" },
+      "parked_polling_paused": { "name": "Parked polling paused" }
+    },
+    "button": {
+      "refresh": { "name": "Refresh now" },
+      "check_updates": { "name": "Check for updates" },
+      "clear_destination": { "name": "Clear navigation destination" }
+    },
+    "camera": {
+      "wide_snapshot": { "name": "Wide road camera (parked snapshot)" },
+      "narrow_snapshot": { "name": "Narrow road camera (parked snapshot)" },
+      "cabin_snapshot": { "name": "Cabin camera (parked snapshot)" }
+    },
+    "device_tracker": {
+      "location": { "name": "Location" }
+    },
+    "image": {
+      "latest_sentry_photo": { "name": "Latest Sentry photo" }
+    },
+    "sensor": {
+      "vehicle_state": { "name": "Vehicle state" },
+      "active_connection": { "name": "Active connection" },
+      "last_seen": { "name": "Last seen" },
+      "total_distance": { "name": "Total distance" },
+      "total_duration": { "name": "Total drive time" },
+      "total_drives": { "name": "Total drives" },
+      "total_engaged_percent": { "name": "All-time engagement" },
+      "total_aol_percent": { "name": "All-time Always-On Lateral" },
+      "week_distance": { "name": "Weekly distance" },
+      "week_duration": { "name": "Weekly drive time" },
+      "week_drives": { "name": "Weekly drives" },
+      "week_engaged_percent": { "name": "Weekly engagement" },
+      "week_aol_percent": { "name": "Weekly Always-On Lateral" },
+      "last_drive_distance": { "name": "Last drive distance" },
+      "last_drive_duration": { "name": "Last drive duration" },
+      "last_drive_engaged_percent": { "name": "Last drive engagement" },
+      "last_drive_aol_percent": { "name": "Last drive Always-On Lateral" },
+      "last_drive_distracted": { "name": "Last drive distracted moments" },
+      "last_drive_unresponsive": { "name": "Last drive unresponsive moments" },
+      "last_drive_model": { "name": "Last drive model" },
+      "battery_voltage": { "name": "Car battery voltage" },
+      "cpu_temp": { "name": "CPU temperature" },
+      "gpu_temp": { "name": "GPU temperature" },
+      "hotspot_temp": { "name": "Hotspot temperature" },
+      "cpu_percent": { "name": "CPU usage" },
+      "memory_percent": { "name": "Memory usage" },
+      "storage_used_percent": { "name": "Internal storage used" },
+      "recording_storage_used_percent": { "name": "Recording SSD used" },
+      "active_model": { "name": "Active driving model" },
+      "software_branch": { "name": "Software branch" },
+      "crash_report_count": { "name": "Crash reports" },
+      "map_status": { "name": "Map status" },
+      "navigation_status": { "name": "Navigation status" },
+      "navigation_destination": { "name": "Navigation destination" },
+      "sentry_event_count": { "name": "Sentry events" },
+      "latest_sentry_event": { "name": "Latest Sentry event" }
+    },
+    "switch": {
+      "sentry_motion_alerts": { "name": "Sentry motion alerts" },
+      "sentry_battery_alerts": { "name": "Sentry battery alerts" }
+    },
+    "update": {
+      "starpilot_software": { "name": "StarPilot software" },
+      "agnos_os": { "name": "AGNOS OS" }
+    }
+  }
+}

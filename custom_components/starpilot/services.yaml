@@ -1,0 +1,83 @@
+send_destination:
+  name: Send navigation destination
+  description: Push a destination to StarPilot navigation (e.g., from a calendar event or morning routine).
+  fields:
+    device_id:
+      name: StarPilot device
+      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      required: false
+      selector:
+        device:
+          integration: starpilot
+    name:
+      name: Destination name
+      description: Display name for the destination (e.g., "Office" or "Airport").
+      required: true
+      example: "Work"
+      selector:
+        text:
+    latitude:
+      name: Latitude
+      description: Destination latitude in decimal degrees (-90 to 90).
+      required: true
+      example: 37.7749
+      selector:
+        number:
+          min: -90
+          max: 90
+          step: any
+          mode: box
+    longitude:
+      name: Longitude
+      description: Destination longitude in decimal degrees (-180 to 180).
+      required: true
+      example: -122.4194
+      selector:
+        number:
+          min: -180
+          max: 180
+          step: any
+          mode: box
+    address:
+      name: Street address
+      description: Optional formatted street address.
+      required: false
+      example: "123 Main St, San Francisco, CA"
+      selector:
+        text:
+
+clear_destination:
+  name: Clear navigation destination
+  description: Clear the active navigation destination on StarPilot.
+  fields:
+    device_id:
+      name: StarPilot device
+      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      required: false
+      selector:
+        device:
+          integration: starpilot
+
+check_updates:
+  name: Check for software updates
+  description: Ask StarPilot's updater to check for updates while safely parked.
+  fields:
+    device_id:
+      name: StarPilot device
+      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      required: false
+      selector:
+        device:
+          integration: starpilot
+
+refresh:
+  name: Refresh StarPilot data
+  description: Force an immediate full refresh across all StarPilot endpoints (even if parked polling is paused).
+  fields:
+    device_id:
+      name: StarPilot device
+      description: Optional target StarPilot device (applies to all configured devices if omitted).
+      required: false
+      selector:
+        device:
+          integration: starpilot

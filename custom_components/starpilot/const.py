@@ -1,0 +1,94 @@
+"""Constants for the StarPilot Home Assistant integration."""
+
+from __future__ import annotations
+
+from typing import Final
+
+DOMAIN: Final = "starpilot"
+MANUFACTURER: Final = "StarPilot"
+DEFAULT_NAME: Final = "StarPilot"
+
+# Connection modes
+CONN_FIRESTAR: Final = "firestar_link"
+CONN_LOCAL: Final = "local_lan"
+CONN_TAILSCALE: Final = "tailscale"
+
+FIRESTAR_BASE_ORIGIN: Final = "https://galaxy.firestar.link"
+DEFAULT_LOCAL_PORT: Final = 8082
+DEFAULT_LOCAL_HOST: Final = "galaxy.local"
+
+# Config entry data keys
+CONF_CONNECTION_MODE: Final = "connection_mode"
+CONF_FIRESTAR_URL: Final = "firestar_url"
+CONF_HOST: Final = "host"
+CONF_PORT: Final = "port"
+CONF_PASSWORD: Final = "password"
+CONF_FALLBACK_MODE: Final = "fallback_mode"
+CONF_FALLBACK_FIRESTAR_URL: Final = "fallback_firestar_url"
+CONF_FALLBACK_HOST: Final = "fallback_host"
+CONF_FALLBACK_PORT: Final = "fallback_port"
+CONF_DEVICE_NAME: Final = "device_name"
+CONF_DEVICE_ID: Final = "device_id"
+
+# Fallback choices
+FALLBACK_NONE: Final = "none"
+
+# Options flow keys (polling & battery protection)
+CONF_ACTIVE_SCAN_INTERVAL: Final = "active_scan_interval"
+CONF_HEAVY_SCAN_INTERVAL: Final = "heavy_scan_interval"
+CONF_PARKED_POLL_MODE: Final = "parked_poll_mode"
+CONF_PARKED_SCAN_INTERVAL: Final = "parked_scan_interval"
+CONF_OFFLINE_SCAN_INTERVAL: Final = "offline_scan_interval"
+CONF_LOW_VOLTAGE_THRESHOLD: Final = "low_voltage_threshold"
+CONF_ENABLE_SENTRY_POLLING: Final = "enable_sentry_polling"
+
+# Parked polling modes
+PARKED_MODE_NORMAL: Final = "normal"
+PARKED_MODE_HEARTBEAT_ONLY: Final = "heartbeat_only"
+PARKED_MODE_PAUSE: Final = "pause"
+
+# Default polling values (seconds / volts)
+DEFAULT_ACTIVE_SCAN_INTERVAL: Final = 30
+DEFAULT_HEAVY_SCAN_INTERVAL: Final = 300
+DEFAULT_PARKED_POLL_MODE: Final = PARKED_MODE_HEARTBEAT_ONLY
+DEFAULT_PARKED_SCAN_INTERVAL: Final = 600
+DEFAULT_OFFLINE_SCAN_INTERVAL: Final = 120
+DEFAULT_LOW_VOLTAGE_THRESHOLD: Final = 12.0
+DEFAULT_ENABLE_SENTRY_POLLING: Final = True
+
+# Request timeouts (seconds)
+DEFAULT_REQUEST_TIMEOUT: Final = 8
+CAMERA_REQUEST_TIMEOUT: Final = 30
+
+# Device states from /api/device/state + offline synthesis
+STATE_DRIVING: Final = "driving"
+STATE_STANDBY: Final = "standby"
+STATE_PARKED: Final = "parked"
+STATE_OFFLINE: Final = "offline"
+
+# Supported cameras in /api/cameras/snapshot
+CAMERAS: Final[tuple[str, ...]] = ("wide", "narrow", "cabin")
+
+# Services
+SERVICE_SEND_DESTINATION: Final = "send_destination"
+SERVICE_CLEAR_DESTINATION: Final = "clear_destination"
+SERVICE_CHECK_UPDATES: Final = "check_updates"
+SERVICE_REFRESH: Final = "refresh"
+
+ATTR_DEVICE_ID: Final = "device_id"
+ATTR_NAME: Final = "name"
+ATTR_LATITUDE: Final = "latitude"
+ATTR_LONGITUDE: Final = "longitude"
+ATTR_ADDRESS: Final = "address"
+
+# Platforms
+PLATFORMS: Final[tuple[str, ...]] = (
+    "binary_sensor",
+    "button",
+    "camera",
+    "device_tracker",
+    "image",
+    "sensor",
+    "switch",
+    "update",
+)

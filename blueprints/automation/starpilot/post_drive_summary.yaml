@@ -1,0 +1,79 @@
+blueprint:
+  name: StarPilot — Post-Drive Summary Notification
+  description: >
+    Send a driving habits summary notification (distance, duration, engagement %,
+    Always-On Lateral %, distracted moments, and driving model) when StarPilot
+    finishes analyzing a new drive.
+  domain: automation
+  input:
+    last_drive_distance_sensor:
+      name: Last drive distance sensor
+      description: The StarPilot "Last drive distance" sensor entity.
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    last_drive_duration_sensor:
+      name: Last drive duration sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    last_drive_engaged_sensor:
+      name: Last drive engagement sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    last_drive_aol_sensor:
+      name: Last drive Always-On Lateral sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    last_drive_distracted_sensor:
+      name: Last drive distracted moments sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: starpilot
+    notify_service:
+      name: Notification service
+      description: e.g. notify.mobile_app_my_phone
+      default: notify.notify
+      selector:
+        text:
+
+mode: single
+
+trigger:
+  - platform: state
+    entity_id: !input last_drive_distance_sensor
+    attribute: route_id
+
+condition:
+  - condition: template
+    value_template: >
+      {{ trigger.to_state is not none
+         and trigger.to_state.attributes.get('route_id') not in (none, '')
+         and trigger.from_state is not none
+         and trigger.from_state.attributes.get('route_id') != trigger.to_state.attributes.get('route_id') }}
+
+action:
+  - variables:
+      dist_entity: !input last_drive_distance_sensor
+      dur_entity: !input last_drive_duration_sensor
+      eng_entity: !input last_drive_engaged_sensor
+      aol_entity: !input last_drive_aol_sensor
+      dis_entity: !input last_drive_distracted_sensor
+      model_name: "{{ state_attr(dist_entity, 'model') | default('Unknown', true) }}"
+  - service: !input notify_service
+    data:
+      title: "StarPilot Drive Complete"
+      message: >
+        {{ states(dist_entity) }} {{ state_attr(dist_entity, 'unit_of_measurement') | default('km') }}
+        in {{ states(dur_entity) }} min |
+        Engaged: {{ states(eng_entity) }}% |
+        AOL: {{ states(aol_entity) }}% |
+        Distracted: {{ states(dis_entity) }} |
+        Model: {{ model_name }}

@@ -1,0 +1,158 @@
+"""Home Assistant services for safe StarPilot automations."""
+
+from __future__ import annotations
+
+import voluptuous as vol
+
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv, device_registry as dr
+
+from .api import StarPilotError
+from .const import (
+    ATTR_ADDRESS,
+    ATTR_DEVICE_ID,
+    ATTR_LATITUDE,
+    ATTR_LONGITUDE,
+    ATTR_NAME,
+    DOMAIN,
+    SERVICE_CHECK_UPDATES,
+    SERVICE_CLEAR_DESTINATION,
+    SERVICE_REFRESH,
+    SERVICE_SEND_DESTINATION,
+)
+from .coordinator import StarPilotDataUpdateCoordinator
+
+SEND_DESTINATION_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_DEVICE_ID): cv.string,
+        vol.Required(ATTR_NAME): cv.string,
+        vol.Required(ATTR_LATITUDE): vol.All(
+            vol.Coerce(float), vol.Range(min=-90.0, max=90.0)
+        ),
+        vol.Required(ATTR_LONGITUDE): vol.All(
+            vol.Coerce(float), vol.Range(min=-180.0, max=180.0)
+        ),
+        vol.Optional(ATTR_ADDRESS): cv.string,
+    }
+)
+
+TARGET_DEVICE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_DEVICE_ID): cv.string,
+    }
+)
+
+
+def _resolve_coordinators(
+    hass: HomeAssistant, device_id: str | None
+) -> list[StarPilotDataUpdateCoordinator]:
+    """Resolve one specific StarPilot coordinator by HA device_id, or all if omitted."""
+    coordinators: dict[str, StarPilotDataUpdateCoordinator] = hass.data.get(DOMAIN, {})
+    if not coordinators:
+        raise ServiceValidationError("No StarPilot devices are configured")
+
+    if not device_id:
+        return list(coordinators.values())
+
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get(device_id)
+    if device is None:
+        raise ServiceValidationError(f"Unknown StarPilot device_id: {device_id}")
+
+    matched = [
+        coordinators[entry_id]
+        for entry_id in device.config_entries
+        if entry_id in coordinators
+    ]
+    if not matched:
+        raise ServiceValidationError(
+            f"Device {device_id} is not associated with an active StarPilot entry"
+        )
+    return matched
+
+
+def async_register_services(hass: HomeAssistant) -> None:
+    """Register StarPilot services once across all config entries."""
+    if hass.services.has_service(DOMAIN, SERVICE_SEND_DESTINATION):
+        return
+
+    async def handle_send_destination(call: ServiceCall) -> None:
+        coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
+        for coordinator in coordinators:
+            try:
+                await coordinator.client.async_set_navigation_destination(
+                    name=call.data[ATTR_NAME],
+                    latitude=call.data[ATTR_LATITUDE],
+                    longitude=call.data[ATTR_LONGITUDE],
+                    address=call.data.get(ATTR_ADDRESS),
+                )
+            except StarPilotError as err:
+                raise HomeAssistantError(
+                    f"Failed to send destination to {coordinator.data.device_name}: {err}"
+                ) from err
+            await coordinator.async_request_full_refresh()
+
+    async def handle_clear_destination(call: ServiceCall) -> None:
+        coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
+        for coordinator in coordinators:
+            try:
+                await coordinator.client.async_clear_navigation_destination()
+            except StarPilotError as err:
+                raise HomeAssistantError(
+                    f"Failed to clear destination on {coordinator.data.device_name}: {err}"
+                ) from err
+            await coordinator.async_request_full_refresh()
+
+    async def handle_check_updates(call: ServiceCall) -> None:
+        coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
+        for coordinator in coordinators:
+            try:
+                await coordinator.client.async_software_action("check")
+            except StarPilotError as err:
+                raise HomeAssistantError(
+                    f"Failed to check updates on {coordinator.data.device_name}: {err}"
+                ) from err
+            await coordinator.async_request_full_refresh()
+
+    async def handle_refresh(call: ServiceCall) -> None:
+        coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
+        for coordinator in coordinators:
+            await coordinator.async_request_full_refresh()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SEND_DESTINATION,
+        handle_send_destination,
+        schema=SEND_DESTINATION_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CLEAR_DESTINATION,
+        handle_clear_destination,
+        schema=TARGET_DEVICE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CHECK_UPDATES,
+        handle_check_updates,
+        schema=TARGET_DEVICE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REFRESH,
+        handle_refresh,
+        schema=TARGET_DEVICE_SCHEMA,
+    )
+
+
+def async_unregister_services(hass: HomeAssistant) -> None:
+    """Remove StarPilot services when the last config entry is unloaded."""
+    for service_name in (
+        SERVICE_SEND_DESTINATION,
+        SERVICE_CLEAR_DESTINATION,
+        SERVICE_CHECK_UPDATES,
+        SERVICE_REFRESH,
+    ):
+        if hass.services.has_service(DOMAIN, service_name):
+            hass.services.async_remove(DOMAIN, service_name)
