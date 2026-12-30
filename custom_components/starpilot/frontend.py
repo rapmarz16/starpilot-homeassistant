@@ -435,13 +435,13 @@ def build_car_view(
         ],
     }
 
-    # Row 1 (Left): Last Drive Insights — twin arc gauges + 3 tile rows (mirrors Hardware on right)
-    sec_last_drive = _section(
-        "Last Drive Insights",
-        "mdi:steering",
+    # Row 1 (Left): All-Time Totals — twin arc gauges + 3 full-width total tiles
+    sec_all_time = _section(
+        "All-Time Totals",
+        "mdi:trophy-outline",
         [
             _gauge(
-                e.get("sensor_last_drive_engaged_percent"),
+                e.get("sensor_total_engaged_percent"),
                 "Engagement",
                 min_val=0,
                 max_val=100,
@@ -453,7 +453,7 @@ def build_car_view(
                 ],
             ),
             _gauge(
-                e.get("sensor_last_drive_aol_percent"),
+                e.get("sensor_total_aol_percent"),
                 "Always-On Lateral",
                 min_val=0,
                 max_val=100,
@@ -464,11 +464,9 @@ def build_car_view(
                     {"from": 85, "color": "#4de8e8"},
                 ],
             ),
-            _tile(e.get("sensor_last_drive_distance"), "Distance", "#9d72ff"),
-            _tile(e.get("sensor_last_drive_duration"), "Duration", "#4de8e8"),
-            _tile(e.get("sensor_last_drive_distracted"), "Distracted", "#ffc878"),
-            _tile(e.get("sensor_last_drive_unresponsive"), "Unresponsive", "#ff577b"),
-            _tile(e.get("sensor_last_drive_model"), "Last Drive Model", "#9d72ff", 12),
+            _tile(e.get("sensor_total_distance"), "Total Distance", "#4de8e8", 12),
+            _tile(e.get("sensor_total_duration"), "Total Drive Time", "#4de8e8", 12),
+            _tile(e.get("sensor_total_drives"), "Total Drives", "#9d72ff", 12),
         ],
     )
 
@@ -590,7 +588,7 @@ def build_car_view(
         ],
     )
 
-    # Row 2 (Left): This Week — 4 rows total (matches All-Time Totals & Software & Updates)
+    # Row 2 (Left): This Week — 3 tile rows
     sec_this_week = _section(
         "This Week",
         "mdi:calendar-week",
@@ -603,16 +601,18 @@ def build_car_view(
         ],
     )
 
-    # Row 2 (Center): All-Time Totals — 4 rows total (mirrors This Week 1:1)
-    sec_all_time = _section(
-        "All-Time Totals",
-        "mdi:trophy-outline",
+    # Row 2 (Center): Last Drive Insights — compact tile breakdown
+    sec_last_drive = _section(
+        "Last Drive Insights",
+        "mdi:steering",
         [
-            _tile(e.get("sensor_total_distance"), "Distance", "#4de8e8"),
-            _tile(e.get("sensor_total_duration"), "Drive Time", "#4de8e8"),
-            _tile(e.get("sensor_total_engaged_percent"), "Engaged", "#5ce8d9"),
-            _tile(e.get("sensor_total_aol_percent"), "AOL", "#5ce8d9"),
-            _tile(e.get("sensor_total_drives"), "Drives", "#9d72ff", 12),
+            _tile(e.get("sensor_last_drive_distance"), "Distance", "#9d72ff"),
+            _tile(e.get("sensor_last_drive_duration"), "Duration", "#4de8e8"),
+            _tile(e.get("sensor_last_drive_engaged_percent"), "Engaged", "#5ce8d9"),
+            _tile(e.get("sensor_last_drive_aol_percent"), "AOL", "#5ce8d9"),
+            _tile(e.get("sensor_last_drive_distracted"), "Distracted", "#ffc878"),
+            _tile(e.get("sensor_last_drive_unresponsive"), "Unresponsive", "#ff577b"),
+            _tile(e.get("sensor_last_drive_model"), "Last Drive Model", "#9d72ff", 12),
         ],
     )
 
@@ -712,11 +712,11 @@ def build_car_view(
     sections = _compact(
         [
             hero_section,
-            sec_last_drive,
+            sec_all_time,
             sec_vehicle,
             sec_hardware,
             sec_this_week,
-            sec_all_time,
+            sec_last_drive,
             sec_software,
             sec_battery_history,
             sec_sentry,

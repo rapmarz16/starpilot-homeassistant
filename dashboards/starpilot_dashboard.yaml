@@ -66,17 +66,17 @@ views:
               · **Model:** {{ states('sensor.starpilot_active_driving_model') }}
 
       # ========================================================================
-      # ROW 1 (LEFT) — LAST DRIVE INSIGHTS
+      # ROW 1 (LEFT) — ALL-TIME TOTALS
       # ========================================================================
       - type: grid
         cards:
           - type: heading
-            heading: Last Drive Insights
+            heading: All-Time Totals
             heading_style: title
-            icon: mdi:steering
+            icon: mdi:trophy-outline
 
           - type: gauge
-            entity: sensor.starpilot_last_drive_engagement
+            entity: sensor.starpilot_all_time_engagement
             name: Engagement
             min: 0
             max: 100
@@ -95,7 +95,7 @@ views:
               rows: 3
 
           - type: gauge
-            entity: sensor.starpilot_last_drive_always_on_lateral
+            entity: sensor.starpilot_all_time_always_on_lateral
             name: Always-On Lateral
             min: 0
             max: 100
@@ -114,40 +114,24 @@ views:
               rows: 3
 
           - type: tile
-            entity: sensor.starpilot_last_drive_distance
-            name: Distance
-            color: "#9d72ff"
-            grid_options:
-              columns: 6
-              rows: 1
-
-          - type: tile
-            entity: sensor.starpilot_last_drive_duration
-            name: Duration
+            entity: sensor.starpilot_total_distance
+            name: Total Distance
             color: "#4de8e8"
             grid_options:
-              columns: 6
+              columns: 12
               rows: 1
 
           - type: tile
-            entity: sensor.starpilot_last_drive_distracted_moments
-            name: Distracted
-            color: "#ffc878"
+            entity: sensor.starpilot_total_drive_time
+            name: Total Drive Time
+            color: "#4de8e8"
             grid_options:
-              columns: 6
+              columns: 12
               rows: 1
 
           - type: tile
-            entity: sensor.starpilot_last_drive_unresponsive_moments
-            name: Unresponsive
-            color: "#ff577b"
-            grid_options:
-              columns: 6
-              rows: 1
-
-          - type: tile
-            entity: sensor.starpilot_last_drive_model
-            name: Last Drive Model
+            entity: sensor.starpilot_total_drives
+            name: Total Drives
             color: "#9d72ff"
             grid_options:
               columns: 12
@@ -442,33 +426,33 @@ views:
               rows: 1
 
       # ========================================================================
-      # ROW 2 (CENTER) — ALL-TIME TOTALS (4 ROWS — MIRRORS THIS WEEK)
+      # ROW 2 (CENTER) — LAST DRIVE INSIGHTS
       # ========================================================================
       - type: grid
         cards:
           - type: heading
-            heading: All-Time Totals
+            heading: Last Drive Insights
             heading_style: title
-            icon: mdi:trophy-outline
+            icon: mdi:steering
 
           - type: tile
-            entity: sensor.starpilot_total_distance
+            entity: sensor.starpilot_last_drive_distance
             name: Distance
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+              rows: 1
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_duration
+            name: Duration
             color: "#4de8e8"
             grid_options:
               columns: 6
               rows: 1
 
           - type: tile
-            entity: sensor.starpilot_total_drive_time
-            name: Drive Time
-            color: "#4de8e8"
-            grid_options:
-              columns: 6
-              rows: 1
-
-          - type: tile
-            entity: sensor.starpilot_all_time_engagement
+            entity: sensor.starpilot_last_drive_engagement
             name: Engaged
             color: "#5ce8d9"
             grid_options:
@@ -476,7 +460,7 @@ views:
               rows: 1
 
           - type: tile
-            entity: sensor.starpilot_all_time_always_on_lateral
+            entity: sensor.starpilot_last_drive_always_on_lateral
             name: AOL
             color: "#5ce8d9"
             grid_options:
@@ -484,8 +468,24 @@ views:
               rows: 1
 
           - type: tile
-            entity: sensor.starpilot_total_drives
-            name: Drives
+            entity: sensor.starpilot_last_drive_distracted_moments
+            name: Distracted
+            color: "#ffc878"
+            grid_options:
+              columns: 6
+              rows: 1
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_unresponsive_moments
+            name: Unresponsive
+            color: "#ff577b"
+            grid_options:
+              columns: 6
+              rows: 1
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_model
+            name: Last Drive Model
             color: "#9d72ff"
             grid_options:
               columns: 12

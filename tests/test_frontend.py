@@ -314,11 +314,11 @@ async def test_dashboard_layout_symmetry_and_yaml_parity() -> None:
 
     expected_spans = [3, 1, 1, 1, 1, 1, 1, 2, 1]
     expected_headings = [
-        "Last Drive Insights",
+        "All-Time Totals",
         "Vehicle & Navigation",
         "Hardware & 12V Battery",
         "This Week",
-        "All-Time Totals",
+        "Last Drive Insights",
         "Software & Updates",
         "24h Battery Voltage",
         "Sentry Mode & Parked Camera",
@@ -328,6 +328,12 @@ async def test_dashboard_layout_symmetry_and_yaml_parity() -> None:
         sections = view["sections"]
         assert [s.get("column_span", 1) for s in sections] == expected_spans
         assert [s["cards"][0]["heading"] for s in sections[1:]] == expected_headings
+        # Row 1 Left gauges use All-Time engagement & AOL
+        top_left_gauges = [c["entity"] for c in sections[1]["cards"] if c["type"] == "gauge"]
+        assert top_left_gauges == [
+            "sensor.starpilot_all_time_engagement",
+            "sensor.starpilot_all_time_always_on_lateral",
+        ]
         # Every content section uses consistent title headings (no mixed subtitle splits)
         for sec in sections[1:]:
             assert sec["cards"][0]["type"] == "heading"
@@ -349,7 +355,7 @@ async def test_dashboard_layout_symmetry_and_yaml_parity() -> None:
         assert nav_home["vertical"] is False
         assert nav_home["grid_options"] == {"columns": 6, "rows": 1}
 
-        # Row 2 sections (This Week, All-Time Totals, Software & Updates) all have 3 tile rows
-        for sec in sections[4:7]:
+        # Row 2 sections have full 12-col rows with zero ragged partial rows
+        for sec, expected_cols in zip(sections[4:7], (36, 48, 36), strict=True):
             tile_cols = sum(c["grid_options"]["columns"] for c in sec["cards"][1:])
-            assert tile_cols == 36  # 3 full 12-col rows each -> identical height!
+            assert tile_cols == expected_cols
