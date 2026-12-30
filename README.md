@@ -68,13 +68,20 @@ Connects directly to StarPilot's built-in **Galaxy** server—**no extra softwar
 
 ## Installation
 
+<!-- ha-marketplace:exclude-start -->
 ### Via HACS / Home Assistant Marketplace
-1. Open **HACS** (or **Settings → Marketplace** in HA 2026.11+).
-2. Add `https://github.com/rapmarz16/starpilot-homeassistant` as a custom **Integration** repository.
-3. Download **StarPilot (Unofficial)** and restart Home Assistant.
-4. Go to **Settings → Devices & Services → Add Integration** and search for **StarPilot**.
+
+[![Open in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=rapmarz16&repository=starpilot-homeassistant&category=integration)
+
+1. Click the badge above to open the repository in HACS or Home Assistant Marketplace. Confirm adding it as a custom integration if prompted.
+2. Download **StarPilot (Unofficial)**.
+
+**Manual alternative:** Open **HACS** (or **Settings → Marketplace** in HA 2026.11+) and add `https://github.com/rapmarz16/starpilot-homeassistant` as a custom **Integration** repository, then download it.
+<!-- ha-marketplace:exclude-end -->
 
 ### Connection Setup
+After installing, restart Home Assistant. Go to **Settings → Devices & Services → Add Integration** and search for **StarPilot**.
+
 1. **Firestar Link (Recommended)**:
    - The URL field is pre-filled with `https://galaxy.firestar.link/`. Append your 16-character Galaxy slug (or paste your full Firestar Link URL or bare 16-character slug) and enter your Galaxy password.
 2. **Local LAN (`galaxy.local` or private RFC1918 LAN IP)**:
