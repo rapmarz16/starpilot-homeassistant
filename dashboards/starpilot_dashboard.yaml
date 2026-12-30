@@ -124,7 +124,22 @@ views:
             tap_action:
               action: toggle
             grid_options:
-              columns: 12
+              columns: 6
+
+          # Quick-navigation inspiration — duplicate & change zone (e.g. zone.work) or use lat/lon!
+          - type: button
+            name: Navigate Home
+            icon: mdi:home-map-marker
+            show_state: false
+            icon_height: 28px
+            grid_options:
+              columns: 6
+              rows: 1
+            tap_action:
+              action: perform-action
+              perform_action: starpilot.send_destination
+              data:
+                zone: zone.home
 
           - type: conditional
             conditions:

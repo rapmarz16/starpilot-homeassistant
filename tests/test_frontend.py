@@ -149,6 +149,9 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     assert "starpilot_online" not in serialized
     assert "camera_view" not in serialized
     assert "hotspot_temp" not in serialized  # disabled entity skipped cleanly
+    assert "Navigate Home" in serialized
+    assert "starpilot.send_destination" in serialized
+    assert "zone.home" in serialized
     # Empty photo cards are conditionally hidden until a snapshot/event exists
     sentry_cards = cfg["views"][0]["sections"][-1]["cards"]
     assert all(c["type"] != "picture-entity" for c in sentry_cards)

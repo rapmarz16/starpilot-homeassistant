@@ -187,10 +187,25 @@ def _install_ha_shims() -> None:
             for listener in list(self._listeners.get(event_type, [])):
                 listener(ev)
 
+    class _States:
+        def __init__(self) -> None:
+            self._states: dict[str, Any] = {}
+
+        def async_set(
+            self, entity_id: str, state: str, attributes: dict[str, Any] | None = None
+        ) -> None:
+            self._states[entity_id] = types.SimpleNamespace(
+                entity_id=entity_id, state=state, attributes=dict(attributes or {})
+            )
+
+        def get(self, entity_id: str) -> Any | None:
+            return self._states.get(entity_id)
+
     class HomeAssistant:
         def __init__(self, time_zone: str = "America/New_York") -> None:
             self.data: dict[str, Any] = {}
             self.bus = EventBus()
+            self.states = _States()
             self.services = ServiceRegistry()
             self.config = types.SimpleNamespace(time_zone=time_zone)
             self.config_entries = ConfigEntriesManager()

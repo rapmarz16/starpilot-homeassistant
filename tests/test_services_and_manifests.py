@@ -92,6 +92,26 @@ async def test_services_require_device_id_when_multiple_cars_configured() -> Non
     c1.async_refresh_navigation.assert_awaited_once()
     c1.async_request_full_refresh.assert_not_awaited()
 
+    # Zone-based destination resolves coordinates & friendly_name from HA zone
+    hass.states.async_set(
+        "zone.home",
+        "zoning",
+        {"friendly_name": "Home", "latitude": 43.6532, "longitude": -79.3832},
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SEND_DESTINATION,
+        {"device_id": "dev_1", "zone": "zone.home"},
+    )
+    c1.client.async_set_navigation_destination.assert_awaited_with(
+        name="Home", latitude=43.6532, longitude=-79.3832, address=None
+    )
+
+    with pytest.raises(ServiceValidationError, match="zone or name"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_SEND_DESTINATION, {"device_id": "dev_1"}
+        )
+
     await hass.services.async_call(
         DOMAIN, SERVICE_CAPTURE_SNAPSHOT, {"device_id": "dev_1", "camera": "wide"}
     )

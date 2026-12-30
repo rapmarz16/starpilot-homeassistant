@@ -178,6 +178,23 @@ def _get_lovelace_dashboards(hass: HomeAssistant) -> dict[str | None, Any] | Non
     return None
 
 
+def _resolve_car_device_id(hass: HomeAssistant, coordinator: Any) -> str | None:
+    """Resolve the Home Assistant device_id for a StarPilot config entry."""
+    entry = coordinator.entry
+    identifier = entry.unique_id or entry.entry_id
+    try:
+        from homeassistant.helpers import device_registry as dr
+
+        dev_reg = dr.async_get(hass)
+        if hasattr(dev_reg, "async_get_device"):
+            dev = dev_reg.async_get_device(identifiers={(DOMAIN, identifier)})
+            if dev is not None:
+                return dev.id
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Unable to resolve StarPilot device_id: %s", err)
+    return None
+
+
 def _resolve_car_entities(
     hass: HomeAssistant, coordinator: Any
 ) -> dict[str, str]:
@@ -344,6 +361,9 @@ def build_car_view(
 
     # Section 1: Vehicle & Navigation (balanced height to match Col 2 & Col 3)
     dest_id = e.get("sensor_navigation_destination")
+    nav_home_data: dict[str, Any] = {"zone": "zone.home"}
+    if device_id := _resolve_car_device_id(hass, coordinator):
+        nav_home_data["device_id"] = device_id
     sec_vehicle_cards = _compact(
         [
             {
@@ -364,9 +384,22 @@ def build_car_view(
                 e.get("button_refresh"),
                 "Refresh Now",
                 "#9d72ff",
-                12,
+                6,
                 tap_toggle=True,
             ),
+            {
+                "type": "button",
+                "name": "Navigate Home",
+                "icon": "mdi:home-map-marker",
+                "show_state": False,
+                "icon_height": "28px",
+                "grid_options": {"columns": 6, "rows": 1},
+                "tap_action": {
+                    "action": "perform-action",
+                    "perform_action": f"{DOMAIN}.send_destination",
+                    "data": nav_home_data,
+                },
+            },
             _conditional_not_unknown(
                 dest_id,
                 _tile(

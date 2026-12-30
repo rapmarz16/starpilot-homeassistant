@@ -1,6 +1,6 @@
 send_destination:
   name: Send navigation destination
-  description: Push a destination to StarPilot navigation (e.g., from a calendar event or morning routine).
+  description: Push a destination to StarPilot navigation using either a Home Assistant zone (such as zone.home) or explicit coordinates.
   fields:
     device_id:
       name: StarPilot device
@@ -9,17 +9,25 @@ send_destination:
       selector:
         device:
           integration: starpilot
+    zone:
+      name: Home Assistant zone
+      description: Optional Home Assistant zone (automatically fills destination name, latitude, and longitude).
+      required: false
+      example: "zone.home"
+      selector:
+        entity:
+          domain: zone
     name:
       name: Destination name
-      description: Display name for the destination (e.g., "Office" or "Airport").
-      required: true
+      description: Display name for the destination (required if no zone is selected).
+      required: false
       example: "Work"
       selector:
         text:
     latitude:
       name: Latitude
-      description: Destination latitude in decimal degrees (-90 to 90).
-      required: true
+      description: Destination latitude in decimal degrees (-90 to 90; required if no zone is selected).
+      required: false
       example: 37.7749
       selector:
         number:
@@ -29,8 +37,8 @@ send_destination:
           mode: box
     longitude:
       name: Longitude
-      description: Destination longitude in decimal degrees (-180 to 180).
-      required: true
+      description: Destination longitude in decimal degrees (-180 to 180; required if no zone is selected).
+      required: false
       example: -122.4194
       selector:
         number:
