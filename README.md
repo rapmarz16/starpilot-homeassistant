@@ -1,8 +1,10 @@
-<img src="assets/icon.svg" width="64" height="64" alt="StarPilot Home Assistant">
+<img src="assets/icon.svg" width="64" height="64" alt="StarPilot Home Assistant (Unofficial)">
 
-# StarPilot for Home Assistant
+# StarPilot for Home Assistant (Unofficial)
 
-A custom Home Assistant integration (HACS / HA Marketplace ready) for **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** running on comma.ai hardware (comma 3, 3X, and comma four).
+> **Unofficial community integration** — not affiliated with, endorsed by, or maintained by StarPilotHQ or comma.ai. StarPilot name and logo belong to their respective owners.
+
+An unofficial custom Home Assistant integration (HACS / HA Marketplace ready) for **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** running on comma.ai hardware (comma 3, 3X, and comma four).
 
 Connects directly to StarPilot's built-in **Galaxy** server—**no extra software on your comma device, no comma.ai cloud dependency, and no 90-day JWT rotation**.
 

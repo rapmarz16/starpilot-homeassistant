@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect to StarPilot",
-        "description": "Choose how Home Assistant should connect to your StarPilot Galaxy server. Firestar Link works from anywhere with zero extra setup on your comma device.",
+        "title": "Connect to StarPilot (Unofficial)",
+        "description": "Unofficial community integration for StarPilot. Choose how Home Assistant should connect to your StarPilot Galaxy server. Firestar Link works from anywhere with zero extra setup on your comma device.",
         "data": {
           "connection_mode": "Primary connection mode"
         }
