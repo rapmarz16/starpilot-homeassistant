@@ -58,6 +58,7 @@ class FakeResponse:
         content_type: str = "application/json",
         cookies: dict[str, str] | None = None,
         content_length: str | None = None,
+        location: str | None = None,
     ) -> None:
         self.status = status
         self._json_data = json_data
@@ -68,21 +69,25 @@ class FakeResponse:
             self.cookies[k] = v
 
         class _Headers:
-            def __init__(self, ct: str, cl: str | None) -> None:
+            def __init__(self, ct: str, cl: str | None, loc: str | None) -> None:
                 self._ct = ct
                 self._cl = cl
+                self._loc = loc
 
             def get(self, key: str, default: str = "") -> str:
-                if key.lower() == "content-type":
+                low = key.lower()
+                if low == "content-type":
                     return self._ct
-                if key.lower() == "content-length" and self._cl is not None:
+                if low == "content-length" and self._cl is not None:
                     return self._cl
+                if low == "location" and self._loc is not None:
+                    return self._loc
                 return default
 
             def getall(self, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
                 return default
 
-        self.headers = _Headers(content_type, content_length)
+        self.headers = _Headers(content_type, content_length, location)
 
     async def __aenter__(self) -> FakeResponse:
         return self
@@ -224,13 +229,20 @@ async def test_two_cars_real_aiohttp_dummy_cookie_jar_isolation() -> None:
 
 
 async def test_firestar_gateway_auth_and_html_image_rejection() -> None:
-    """HTML login page returned for image bytes triggers reauth or rejects non-JPEG/oversized."""
+    """Firestar auth sends galaxy_login_device cookie; HTML image response triggers reauth."""
     first_img = True
 
     def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
         nonlocal first_img
+        if method == "GET" and url == FIRESTAR_URL:
+            return FakeResponse(
+                200,
+                content_type="text/html",
+                cookies={"galaxy_login_device": VALID_SLUG},
+            )
         if method == "POST" and url == "https://galaxy.firestar.link/_gateway/devices/auth":
             assert kwargs["allow_redirects"] is False
+            assert kwargs["headers"]["Cookie"] == f"galaxy_login_device={VALID_SLUG}"
             return FakeResponse(302, cookies={"galaxy_session": f"{VALID_SLUG}:deadbeef"})
         if "/api/sentry/image/" in url:
             if first_img:
@@ -246,6 +258,34 @@ async def test_firestar_gateway_auth_and_html_image_rejection() -> None:
     )
     jpg = await client.async_get_sentry_image("0123456789abcdef0123456789abcdef", "wide")
     assert jpg == b"\xff\xd8\xffVALIDJPEG"
+
+    # Gateway 302 Location: /?error=comma-unreachable -> StarPilotConnectionError
+    def unreachable_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if method == "GET" and url == FIRESTAR_URL:
+            return FakeResponse(200, content_type="text/html", cookies={"galaxy_login_device": VALID_SLUG})
+        return FakeResponse(302, location="/?error=comma-unreachable")
+
+    offline_client = StarPilotGalaxyClient(
+        FakeSession(unreachable_handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
+        password="secret",
+    )
+    with pytest.raises(StarPilotConnectionError, match="unreachable"):
+        await offline_client.async_get_device_state()
+
+    # Gateway 302 Location: /?error=invalid-password -> StarPilotAuthError
+    def bad_pw_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if method == "GET" and url == FIRESTAR_URL:
+            return FakeResponse(200, content_type="text/html", cookies={"galaxy_login_device": VALID_SLUG})
+        return FakeResponse(302, location="/?error=invalid-password")
+
+    bad_pw_client = StarPilotGalaxyClient(
+        FakeSession(bad_pw_handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
+        password="wrong",
+    )
+    with pytest.raises(StarPilotAuthError):
+        await bad_pw_client.async_get_device_state()
 
     # Oversized response is rejected
     def big_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
@@ -296,6 +336,8 @@ async def test_failover_reads_only_no_post_replay_and_json_503_action_error() ->
             return FakeResponse(503, json_data={"error": "Camera busy"})
         if url.startswith("http://galaxy.local:8082"):
             return aiohttp.ClientConnectionError("away from home")
+        if method == "GET" and url == FIRESTAR_URL:
+            return FakeResponse(200, content_type="text/html", cookies={"galaxy_login_device": VALID_SLUG})
         if url == "https://galaxy.firestar.link/_gateway/devices/auth":
             return FakeResponse(302, cookies={"galaxy_session": "remote"})
         if url == f"{FIRESTAR_URL}/api/device/state":

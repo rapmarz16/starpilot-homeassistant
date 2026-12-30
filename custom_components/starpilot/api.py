@@ -229,19 +229,25 @@ class StarPilotGalaxyClient:
         others = [ep for ep in self._endpoints if ep != self._active_endpoint]
         return [self._active_endpoint, *others]
 
-    def _extract_session_cookie(self, response: aiohttp.ClientResponse) -> str | None:
-        """Extract galaxy_session cookie from response headers or cookies."""
-        if "galaxy_session" in response.cookies:
-            value = response.cookies["galaxy_session"].value
+    def _extract_cookie(
+        self, response: aiohttp.ClientResponse, cookie_name: str
+    ) -> str | None:
+        """Extract a named cookie from response cookies or Set-Cookie headers."""
+        if cookie_name in response.cookies:
+            value = response.cookies[cookie_name].value
             if value:
                 return value
 
         for header_val in response.headers.getall("Set-Cookie", ()):
             parsed: SimpleCookie[str] = SimpleCookie()
             parsed.load(header_val)
-            if "galaxy_session" in parsed and parsed["galaxy_session"].value:
-                return parsed["galaxy_session"].value
+            if cookie_name in parsed and parsed[cookie_name].value:
+                return parsed[cookie_name].value
         return None
+
+    def _extract_session_cookie(self, response: aiohttp.ClientResponse) -> str | None:
+        """Extract galaxy_session cookie from response headers or cookies."""
+        return self._extract_cookie(response, "galaxy_session")
 
     async def _authenticate(
         self, endpoint: GalaxyEndpoint, *, stale_cookie: str | None = None
@@ -261,20 +267,47 @@ class StarPilotGalaxyClient:
                 await self._authenticate_direct(endpoint)
 
     async def _authenticate_firestar(self, endpoint: GalaxyEndpoint) -> None:
-        """Authenticate via galaxy.firestar.link's gateway form endpoint."""
+        """Authenticate via galaxy.firestar.link's two-step gateway auth flow.
+
+        Step 1: GET /<slug> sets the galaxy_login_device=<slug> cookie.
+        Step 2: POST /_gateway/devices/auth with Cookie: galaxy_login_device=<slug>
+                and form-encoded password returns Set-Cookie: galaxy_session=...
+        """
         if not self._password:
             raise StarPilotAuthError("Password is required for Firestar Link access")
+        if not endpoint.slug:
+            raise StarPilotError("Firestar Link endpoint is missing device slug")
 
-        auth_url = f"{endpoint.origin}/_gateway/devices/auth"
-        headers = {
-            "Origin": endpoint.origin,
-            "Referer": f"{endpoint.base_url}/",
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-        body = urlencode({"password": self._password})
         timeout = aiohttp.ClientTimeout(total=self._timeout)
+        login_device = endpoint.slug
 
         try:
+            async with self._session.get(
+                endpoint.base_url,
+                allow_redirects=False,
+                timeout=timeout,
+            ) as init_resp:
+                if init_resp.status in (502, 503, 504):
+                    raise StarPilotConnectionError(
+                        f"Device offline via Firestar Link (HTTP {init_resp.status})"
+                    )
+                existing_session = self._extract_session_cookie(init_resp)
+                if existing_session:
+                    self._cookies[endpoint.base_url] = existing_session
+                    return
+                issued_device = self._extract_cookie(init_resp, "galaxy_login_device")
+                if issued_device:
+                    login_device = issued_device
+
+            auth_url = f"{endpoint.origin}/_gateway/devices/auth"
+            headers = {
+                "Origin": endpoint.origin,
+                "Referer": endpoint.base_url,
+                "Cookie": f"galaxy_login_device={login_device}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            }
+            body = urlencode({"password": self._password})
+
             async with self._session.post(
                 auth_url,
                 data=body,
@@ -290,6 +323,22 @@ class StarPilotGalaxyClient:
                 if cookie:
                     self._cookies[endpoint.base_url] = cookie
                     return
+                if resp.status in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("Location", "").lower()
+                    if any(
+                        hint in location
+                        for hint in ("unreachable", "offline", "timeout", "unavailable")
+                    ):
+                        raise StarPilotConnectionError(
+                            "Device is unreachable via Firestar Link"
+                        )
+                    if "error=" in location:
+                        raise StarPilotAuthError(
+                            "Invalid Galaxy password for Firestar Link"
+                        )
+                    raise StarPilotConnectionError(
+                        "Firestar Link gateway did not issue a session cookie"
+                    )
                 if resp.status in (200, 401, 403):
                     raise StarPilotAuthError("Invalid Galaxy password for Firestar Link")
                 raise StarPilotConnectionError(
