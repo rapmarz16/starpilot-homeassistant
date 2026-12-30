@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     CONF_SHOW_SIDEBAR_DASHBOARD,
@@ -27,7 +28,7 @@ ICON_JS_EXTRA_URL = f"{ICON_JS_URL_PATH}?v=1"
 _FRONTEND_STATE_KEY = f"{DOMAIN}_frontend_state"
 _STATIC_REGISTERED_KEY = f"{DOMAIN}_static_registered"
 
-# Official StarPilot Galaxy UI tokens (from StarPilotHQ/StarPilot galaxy.css)
+# StarPilot Galaxy-inspired UI tokens (matching StarPilot Galaxy palette)
 STARPILOT_GALAXY_THEME: dict[str, Any] = {
     "primary-color": "#9d72ff",
     "light-primary-color": "#b38fff",
@@ -134,6 +135,16 @@ def _slugify(text: str) -> str:
     return slug or "vehicle"
 
 
+def _escape_markdown_jinja(text: str) -> str:
+    """Escape untrusted remote device names before inserting into a HA Markdown Jinja2 card."""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", text).strip()
+    cleaned = cleaned.replace("<", "").replace(">", "")
+    # Prevent breaking out of {% raw %}...{% endraw %}
+    cleaned = re.sub(r"\{%-?\s*endraw\s*-?%\}", "", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned[:100].strip() or DASHBOARD_TITLE
+    return "{% raw %}" + cleaned + "{% endraw %}"
+
+
 def _get_themes_dict(hass: HomeAssistant) -> dict[str, Any] | None:
     """Locate HA frontend's DATA_THEMES dict safely across HA versions."""
     key: Any = "frontend_themes"
@@ -190,7 +201,18 @@ def _resolve_car_device_id(hass: HomeAssistant, coordinator: Any) -> str | None:
         from homeassistant.helpers import device_registry as dr
 
         dev_reg = dr.async_get(hass)
-        if hasattr(dev_reg, "async_get_device"):
+        if hasattr(dr, "async_entries_for_config_entry"):
+            devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+            for dev in devices:
+                if (DOMAIN, identifier) in dev.identifiers:
+                    return dev.id
+            if devices:
+                return devices[0].id
+        elif hasattr(dev_reg, "async_get_device_by_identifier"):
+            dev = dev_reg.async_get_device_by_identifier((DOMAIN, identifier))
+            if dev is not None:
+                return dev.id
+        elif hasattr(dev_reg, "async_get_device"):
             dev = dev_reg.async_get_device(identifiers={(DOMAIN, identifier)})
             if dev is not None:
                 return dev.id
@@ -295,6 +317,26 @@ def _conditional_not_unknown(
     return wrapper
 
 
+def _conditional_state_on(
+    entity_id: str | None, card: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Wrap a card in a HA conditional card visible only when entity state is 'on'."""
+    if not entity_id or card is None:
+        return None
+    inner = dict(card)
+    grid_options = inner.pop("grid_options", None)
+    wrapper: dict[str, Any] = {
+        "type": "conditional",
+        "conditions": [
+            {"condition": "state", "entity": entity_id, "state": "on"},
+        ],
+        "card": inner,
+    }
+    if grid_options is not None:
+        wrapper["grid_options"] = grid_options
+    return wrapper
+
+
 def build_car_view(
     hass: HomeAssistant,
     coordinator: Any,
@@ -347,7 +389,8 @@ def build_car_view(
     if model_id := e.get("sensor_active_model"):
         hero_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
 
-    hero_content = f'## <ha-icon icon="{DASHBOARD_ICON}"></ha-icon> {car_name}'
+    safe_car_name = _escape_markdown_jinja(car_name)
+    hero_content = f'## <ha-icon icon="{DASHBOARD_ICON}"></ha-icon> {safe_car_name}'
     if hero_parts:
         hero_content += "\n" + " · ".join(hero_parts)
 
@@ -598,9 +641,10 @@ def build_car_view(
     )
 
     # Section 6: Sentry Mode & Cached Parked Snapshot (never uses camera_view: auto;
-    # hides empty photo cards until a Sentry event or explicit snapshot exists)
+    # hides empty photo cards until a Sentry event or in-memory parked snapshot exists)
     latest_sentry_id = e.get("sensor_latest_sentry_event")
     capture_btn_id = e.get("button_capture_wide_snapshot")
+    snapshot_ready_id = e.get("binary_parked_snapshot_available")
     sec_sentry_cards = _compact(
         [
             {
@@ -624,7 +668,7 @@ def build_car_view(
                 latest_sentry_id,
                 {
                     "type": "picture-entity",
-                    "title": "Latest Sentry Photo",
+                    "name": "Latest Sentry Photo",
                     "entity": e["latest_sentry_photo"],
                     "show_name": True,
                     "show_state": False,
@@ -633,11 +677,11 @@ def build_car_view(
                 if "latest_sentry_photo" in e
                 else None,
             ),
-            _conditional_not_unknown(
-                capture_btn_id,
+            _conditional_state_on(
+                snapshot_ready_id,
                 {
                     "type": "picture-entity",
-                    "title": "Cached Parked Wide Snapshot",
+                    "name": "Cached Parked Wide Snapshot",
                     "entity": e["camera_wide_snapshot"],
                     "show_name": True,
                     "show_state": False,
@@ -821,6 +865,9 @@ def async_register_theme(hass: HomeAssistant) -> bool:
             themes[THEME_NAME] = copy.deepcopy(STARPILOT_GALAXY_THEME)
             state["owns_theme"] = True
             return True
+        # If the user later supplied their own YAML theme with the same name, relinquish ownership.
+        if themes[THEME_NAME] != STARPILOT_GALAXY_THEME:
+            state["owns_theme"] = False
         return False
 
     inserted = _ensure_theme_present()
@@ -867,7 +914,12 @@ def async_unregister_theme(hass: HomeAssistant) -> None:
 async def async_register_icons(hass: HomeAssistant) -> None:
     """Serve and register the `starpilot:logo` custom SVG icon for sidebar & cards."""
     js_file = Path(__file__).parent / "static" / "starpilot-icons.js"
-    if not js_file.is_file():
+    exec_job = getattr(hass, "async_add_executor_job", None)
+    if callable(exec_job):
+        exists = await exec_job(js_file.is_file)
+    else:
+        exists = js_file.is_file()
+    if not exists:
         return
 
     http = getattr(hass, "http", None)
@@ -945,8 +997,28 @@ async def async_sync_frontend(hass: HomeAssistant) -> None:
         _async_remove_dashboard(hass)
 
 
+def _has_pending_enabled_entries(hass: HomeAssistant) -> bool:
+    """Return True if other enabled StarPilot config entries have not finished loading yet."""
+    coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
+    config_entries = getattr(hass, "config_entries", None)
+    entries_fn = getattr(config_entries, "async_entries", None)
+    if not callable(entries_fn):
+        return False
+    enabled_ids = {
+        e.entry_id
+        for e in entries_fn(DOMAIN)
+        if getattr(e, "disabled_by", None) is None
+    }
+    return bool(enabled_ids - set(coordinators.keys()))
+
+
 async def async_rebuild_dashboard(hass: HomeAssistant) -> None:
     """Explicitly regenerate the editable StarPilot Storage Dashboard from configured cars."""
+    cfg = build_dashboard_config(hass)
+    if not cfg.get("views"):
+        raise HomeAssistantError(
+            "No StarPilot devices have the sidebar dashboard enabled; enable it in Configure first"
+        )
     await _async_register_dashboard(hass, force_rebuild=True)
 
 
@@ -962,7 +1034,30 @@ async def _async_register_dashboard(
     except ImportError:
         return
 
+    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
     existing = dashboards.get(DASHBOARD_URL_PATH)
+
+    # Do not hijack or overwrite a user's unrelated pre-existing dashboard at starpilot-galaxy.
+    if existing is not None and not state.get("owns_dashboard"):
+        if getattr(existing, "mode", None) != "storage":
+            _LOGGER.warning(
+                "Skipping StarPilot sidebar dashboard: '%s' is already registered by another dashboard",
+                DASHBOARD_URL_PATH,
+            )
+            return
+        existing_cfg = getattr(existing, "config", None)
+        if (
+            isinstance(existing_cfg, dict)
+            and existing_cfg.get("title") not in (None, DASHBOARD_TITLE)
+            and not force_rebuild
+        ):
+            _LOGGER.warning(
+                "Skipping StarPilot sidebar dashboard: '%s' is already owned by '%s'",
+                DASHBOARD_URL_PATH,
+                existing_cfg.get("title"),
+            )
+            return
+
     if existing is not None and getattr(existing, "mode", None) == "storage":
         storage_dash = existing
         _, not_found_errors = _create_storage_dashboard(hass)
@@ -977,8 +1072,29 @@ async def _async_register_dashboard(
         except not_found_errors:
             needs_seed = True
 
+    if needs_seed and not force_rebuild and _has_pending_enabled_entries(hass):
+        # Defer first-time seeding until all enabled StarPilot car entries finish loading
+        # so multi-car setups get all car tabs on initial seed!
+        bus = getattr(hass, "bus", None)
+        if bus is not None and hasattr(bus, "async_listen_once") and not state.get("deferred_seed"):
+            try:
+                from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+
+                started_ev = EVENT_HOMEASSISTANT_STARTED
+            except ImportError:
+                started_ev = "homeassistant_started"
+
+            async def _on_started(_event: Event) -> None:
+                state.pop("deferred_seed", None)
+                await async_sync_frontend(hass)
+
+            state["deferred_seed"] = bus.async_listen_once(started_ev, _on_started)
+        return
+
     if needs_seed:
         cfg = build_dashboard_config(hass)
+        if not cfg.get("views"):
+            return
         await storage_dash.async_save(cfg)
 
     dashboards[DASHBOARD_URL_PATH] = storage_dash
@@ -992,15 +1108,20 @@ async def _async_register_dashboard(
         require_admin=False,
         update=True,
     )
-    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
+    state["owns_dashboard"] = True
     state["panel_registered"] = True
 
 
 def _async_remove_dashboard(hass: HomeAssistant) -> None:
     """Remove the sidebar panel without deleting the user's saved dashboard customizations."""
     state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
+    unsub_seed = state.pop("deferred_seed", None) if state else None
+    if callable(unsub_seed):
+        unsub_seed()
+
+    owns_dash = bool(state.pop("owns_dashboard", False)) if state else False
     dashboards = _get_lovelace_dashboards(hass)
-    if dashboards is not None:
+    if dashboards is not None and owns_dash:
         dashboards.pop(DASHBOARD_URL_PATH, None)
 
     if state and state.pop("panel_registered", False):

@@ -1,13 +1,15 @@
-# StarPilot Galaxy Dashboard for Home Assistant (Optional Customizable Copy)
+# StarPilot Galaxy Dashboard for Home Assistant (Optional YAML Template)
 #
-# NOTE: Starting in v0.1.9, the StarPilot integration automatically adds a
-# pre-wired "StarPilot" dashboard to your sidebar and registers the
-# "StarPilot Galaxy" theme automatically — zero setup needed!
+# NOTE: Starting in v0.1.11, the StarPilot integration automatically creates an
+# editable "StarPilot" Storage Dashboard in your sidebar (preserved across updates)
+# and registers the "StarPilot Galaxy" theme automatically — zero YAML needed!
 #
-# Only use this YAML if you want to create your own editable custom copy:
+# Only use this YAML if you want to create a separate manual copy:
 # 1. Paste into a new Dashboard -> Edit -> Raw configuration editor.
 # 2. Press Ctrl+H and replace `.starpilot_` (include the leading dot!) with
 #    your device's prefix (for example `.my_car_`).
+# 3. If you have multiple StarPilot cars configured, add `device_id: <id>` to
+#    the `Navigate Home` action data below.
 #
 # Uses 100% built-in Home Assistant cards (zero custom HACS frontend cards required)
 # and never wakes parked cameras on dashboard view.
@@ -135,6 +137,7 @@ views:
               columns: 6
 
           # Quick-navigation inspiration — duplicate & change zone (e.g. zone.work) or use query/lat/lon!
+          # Multi-car setups: add `device_id: <your_starpilot_device_id>` under `data:`.
           - type: tile
             entity: zone.home
             name: Navigate Home
@@ -572,7 +575,7 @@ views:
               columns: 12
             card:
               type: picture-entity
-              title: Latest Sentry Photo
+              name: Latest Sentry Photo
               entity: image.starpilot_latest_sentry_photo
               show_name: true
               show_state: false
@@ -581,16 +584,13 @@ views:
           - type: conditional
             conditions:
               - condition: state
-                entity: button.starpilot_capture_parked_wide_snapshot
-                state_not: unknown
-              - condition: state
-                entity: button.starpilot_capture_parked_wide_snapshot
-                state_not: unavailable
+                entity: binary_sensor.starpilot_cached_parked_snapshot_available
+                state: "on"
             grid_options:
               columns: 12
             card:
               type: picture-entity
-              title: Cached Parked Wide Snapshot
+              name: Cached Parked Wide Snapshot
               entity: camera.starpilot_wide_road_camera_cached_parked_snapshot
               show_name: true
               show_state: false

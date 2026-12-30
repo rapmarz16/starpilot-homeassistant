@@ -1,0 +1,11 @@
+Third-Party Assets & Trademarks Notice
+
+This is an unofficial community integration and is not affiliated with,
+endorsed by, or maintained by StarPilotHQ or comma.ai.
+
+The "StarPilot" name, StarPilot Galaxy branding, and logo assets
+(`assets/icon.svg`, `custom_components/starpilot/brand/icon.png`,
+`custom_components/starpilot/brand/icon@2x.png`, and the SVG logo path in
+`custom_components/starpilot/static/starpilot-icons.js`), as well as
+"comma.ai" and "openpilot", are trademarks or assets of their respective
+owners and are NOT covered by this repository's MIT License grant.

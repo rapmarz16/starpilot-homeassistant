@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import math
+
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+)
 
 from .api import StarPilotError
 from .const import (
@@ -34,18 +40,34 @@ from .geocoding import (
     resolve_zone_destination,
 )
 
+
+def _validate_zone_entity_id(value: object) -> str:
+    if not isinstance(value, str):
+        raise vol.Invalid("Zone must be a Home Assistant zone entity ID")
+    cleaned = value.strip()
+    if not cleaned.startswith("zone.") or " " in cleaned or len(cleaned) <= 5:
+        raise vol.Invalid("Zone must be a valid 'zone.*' entity ID")
+    return cleaned
+
+
+def _validate_finite_range(min_val: float, max_val: float):
+    def _check(value: object) -> float:
+        fval = float(value)  # type: ignore[arg-type]
+        if not math.isfinite(fval) or not (min_val <= fval <= max_val):
+            raise vol.Invalid(f"Value must be between {min_val} and {max_val}")
+        return fval
+
+    return _check
+
+
 SEND_DESTINATION_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_DEVICE_ID): cv.string,
-        vol.Optional(ATTR_ZONE): cv.string,
+        vol.Optional(ATTR_ZONE): _validate_zone_entity_id,
         vol.Optional(ATTR_QUERY): cv.string,
         vol.Optional(ATTR_NAME): cv.string,
-        vol.Optional(ATTR_LATITUDE): vol.All(
-            vol.Coerce(float), vol.Range(min=-90.0, max=90.0)
-        ),
-        vol.Optional(ATTR_LONGITUDE): vol.All(
-            vol.Coerce(float), vol.Range(min=-180.0, max=180.0)
-        ),
+        vol.Optional(ATTR_LATITUDE): _validate_finite_range(-90.0, 90.0),
+        vol.Optional(ATTR_LONGITUDE): _validate_finite_range(-180.0, 180.0),
         vol.Optional(ATTR_ADDRESS): cv.string,
     }
 )
@@ -96,6 +118,24 @@ def _resolve_coordinators(
     return matched
 
 
+def _is_camera_entity_disabled(
+    hass: HomeAssistant, coordinator: StarPilotDataUpdateCoordinator, cam: object
+) -> bool:
+    """Return True if the target camera entity is disabled in Home Assistant's entity registry."""
+    entry = getattr(coordinator, "entry", None)
+    cam_uid = getattr(cam, "unique_id", None) or getattr(cam, "_attr_unique_id", None)
+    if entry is None or not isinstance(cam_uid, str):
+        return False
+    try:
+        ent_reg = er.async_get(hass)
+        for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+            if getattr(ent, "unique_id", None) == cam_uid:
+                return ent.disabled_by is not None
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def async_register_services(hass: HomeAssistant) -> None:
     """Register StarPilot services once across all config entries."""
     if hass.services.has_service(DOMAIN, SERVICE_SEND_DESTINATION):
@@ -103,12 +143,27 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_send_destination(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
-        zone_id = call.data.get(ATTR_ZONE)
-        query = call.data.get(ATTR_QUERY)
-        name = call.data.get(ATTR_NAME)
+        raw_zone = call.data.get(ATTR_ZONE)
+        raw_query = call.data.get(ATTR_QUERY)
+        raw_name = call.data.get(ATTR_NAME)
         latitude = call.data.get(ATTR_LATITUDE)
         longitude = call.data.get(ATTR_LONGITUDE)
-        address = call.data.get(ATTR_ADDRESS)
+        raw_address = call.data.get(ATTR_ADDRESS)
+
+        zone_id = raw_zone.strip() if isinstance(raw_zone, str) and raw_zone.strip() else None
+        query = raw_query.strip() if isinstance(raw_query, str) and raw_query.strip() else None
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        address = (
+            raw_address.strip()
+            if isinstance(raw_address, str) and raw_address.strip()
+            else None
+        )
+        has_coords = latitude is not None or longitude is not None
+
+        if sum(bool(x) for x in (zone_id, query, has_coords)) > 1:
+            raise ServiceValidationError(
+                "Specify only one destination source: zone, query, or latitude/longitude"
+            )
 
         if zone_id:
             try:
@@ -187,6 +242,10 @@ def async_register_services(hass: HomeAssistant) -> None:
             cam = cameras.get(camera_id)
             if cam is None:
                 raise HomeAssistantError(f"Camera '{camera_id}' is not initialized")
+            if _is_camera_entity_disabled(hass, coordinator, cam):
+                raise HomeAssistantError(
+                    f"Camera '{camera_id}' entity is disabled; enable it in Home Assistant first"
+                )
             await cam.async_capture_snapshot(force=False)
 
     async def handle_rebuild_dashboard(_call: ServiceCall) -> None:
@@ -224,12 +283,23 @@ def async_register_services(hass: HomeAssistant) -> None:
         handle_capture_snapshot,
         schema=CAPTURE_SNAPSHOT_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_REBUILD_DASHBOARD,
-        handle_rebuild_dashboard,
-        schema=vol.Schema({}),
-    )
+    try:
+        from homeassistant.helpers.service import async_register_admin_service
+
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            SERVICE_REBUILD_DASHBOARD,
+            handle_rebuild_dashboard,
+            schema=vol.Schema({}),
+        )
+    except ImportError:
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_REBUILD_DASHBOARD,
+            handle_rebuild_dashboard,
+            schema=vol.Schema({}),
+        )
 
 
 def async_unregister_services(hass: HomeAssistant) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import math
 from typing import Any
 
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
@@ -15,6 +15,19 @@ from .api import StarPilotError
 from .const import STATE_PARKED
 from .coordinator import StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
+
+_ACTIVE_FAST_STAGES = frozenset(
+    {
+        "preparing",
+        "fetching",
+        "validating",
+        "applying",
+        "agnos",
+        "submodules",
+        "rebooting",
+        "finalizing",
+    }
+)
 
 
 def _subdict(parent: Any, key: str) -> dict[str, Any]:
@@ -74,7 +87,7 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
 
     @property
     def latest_version(self) -> str | None:
-        """Return a version token tied to fetch time/branch so skipping doesn't hide later updates."""
+        """Return a stable version token so user-skipped updates stay skipped across fetches."""
         data = self.coordinator.data
         if data is None:
             return None
@@ -86,37 +99,42 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
             return installed
 
         target = updater.get("targetBranch") or "update"
-        fetch_ts = updater.get("lastFetchAt") or updater.get("lastCheckedAt")
-        stamp = ""
-        if isinstance(fetch_ts, (int, float)) and fetch_ts > 0:
-            stamp = f" @{datetime.fromtimestamp(fetch_ts, timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        new_version = updater.get("availableVersion") or updater.get("newVersion")
+        target_commit = updater.get("targetCommit") or updater.get("availableCommit")
+        if isinstance(new_version, str) and new_version.strip():
+            if isinstance(target_commit, str) and target_commit.strip():
+                return f"{new_version.strip()} ({target_commit.strip()[:7]})"
+            return new_version.strip()
+        if isinstance(target_commit, str) and target_commit.strip():
+            return f"{target} ({target_commit.strip()[:7]})"
         status_label = "Ready" if ready else "Available"
-        return f"{status_label} ({target}{stamp})"
+        return f"{status_label} ({target})"
 
     @property
-    def in_progress(self) -> bool | int:
-        """Return progress percentage or active boolean when updater is working."""
+    def in_progress(self) -> bool:
+        """Return True while StarPilot's updater is actively downloading or applying an update."""
         data = self.coordinator.data
         if data is None:
             return False
         fast = _subdict(_subdict(data.software_status, "updater"), "fast")
-        if fast:
-            stage = fast.get("stage")
-            if stage in (
-                "preparing",
-                "fetching",
-                "validating",
-                "applying",
-                "agnos",
-                "submodules",
-                "rebooting",
-                "finalizing",
+        return bool(fast and fast.get("stage") in _ACTIVE_FAST_STAGES)
+
+    @property
+    def update_percentage(self) -> int | None:
+        """Return 0-100 progress percentage while an update is in progress (HA 2025.12+)."""
+        data = self.coordinator.data
+        if data is None:
+            return None
+        fast = _subdict(_subdict(data.software_status, "updater"), "fast")
+        if fast and fast.get("stage") in _ACTIVE_FAST_STAGES:
+            pct = fast.get("percent")
+            if (
+                not isinstance(pct, bool)
+                and isinstance(pct, (int, float))
+                and math.isfinite(float(pct))
             ):
-                pct = fast.get("percent")
-                if isinstance(pct, (int, float)):
-                    return int(max(0, min(100, pct)))
-                return True
-        return False
+                return int(max(0, min(100, pct)))
+        return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -145,6 +163,10 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
         if data.vehicle_state != STATE_PARKED:
             raise HomeAssistantError(
                 f"StarPilot updates require the vehicle to be parked (currently {data.vehicle_state})"
+            )
+        if data.low_voltage_backoff:
+            raise HomeAssistantError(
+                "StarPilot updates are blocked during low 12V battery protection"
             )
         updater = _subdict(data.software_status, "updater")
         installed = _subdict(data.software_status, "installed")

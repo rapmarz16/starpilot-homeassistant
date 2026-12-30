@@ -1,32 +1,34 @@
 blueprint:
   name: StarPilot — Sentry Mode Alert with Photo
   description: >
-    Send a mobile notification with the latest Sentry Mode photo (and optionally
-    run an extra action such as turning on driveway/garage lights) whenever a new
-    Sentry event is detected.
+    Send a mobile notification with the latest Sentry Mode photo (when the event
+    includes a photo) and optionally run extra actions (such as turning on
+    driveway/garage lights) whenever a new Sentry event is detected.
   domain: automation
+  source_url: https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/sentry_alarm_alert.yaml
   input:
     latest_sentry_sensor:
       name: Latest Sentry event sensor
       selector:
         entity:
-          domain: sensor
-          integration: starpilot
+          filter:
+            - domain: sensor
+              integration: starpilot
     sentry_image_entity:
       name: Latest Sentry photo entity
       selector:
         entity:
-          domain: image
-          integration: starpilot
+          filter:
+            - domain: image
+              integration: starpilot
     alarm_only:
       name: Only trigger on alarms (ignore warnings)
       default: false
       selector:
         boolean:
     notify_service:
-      name: Notification service
-      description: e.g. notify.mobile_app_my_phone
-      default: notify.notify
+      name: Notification action
+      description: Enter your notification action, e.g. notify.mobile_app_my_phone
       selector:
         text:
     extra_actions:
@@ -37,32 +39,49 @@ blueprint:
 
 mode: single
 
-trigger:
-  - platform: state
+triggers:
+  - trigger: state
     entity_id: !input latest_sentry_sensor
     attribute: event_id
 
-condition:
+conditions:
   - condition: template
     value_template: >
       {% set kind = trigger.to_state.state if trigger.to_state else '' %}
       {% set eid = trigger.to_state.attributes.get('event_id') if trigger.to_state else none %}
       {% set old_eid = trigger.from_state.attributes.get('event_id') if trigger.from_state else none %}
-      {{ eid not in (none, '') and old_eid not in (none, '') and eid != old_eid and (not alarm_only or kind == 'alarm') }}
+      {% set new_ts = trigger.to_state.attributes.get('timestamp') if trigger.to_state else none %}
+      {% set old_ts = trigger.from_state.attributes.get('timestamp') if trigger.from_state else none %}
+      {% set from_ok = trigger.from_state is not none and trigger.from_state.state != 'unavailable' %}
+      {% set is_newer = (old_ts in (none, '')) or (new_ts not in (none, '') and new_ts > old_ts) %}
+      {{ from_ok and eid not in (none, '') and eid != old_eid and is_newer and (not alarm_only or kind == 'alarm') }}
 
 variables:
   alarm_only: !input alarm_only
   sentry_sensor: !input latest_sentry_sensor
   sentry_image: !input sentry_image_entity
 
-action:
-  - service: !input notify_service
-    data:
-      title: "StarPilot Sentry {{ states(sentry_sensor) | title }}"
-      message: >
-        Sentry {{ states(sentry_sensor) }} detected at
-        {{ state_attr(sentry_sensor, 'timestamp') | default('just now', true) }}.
-      data:
-        image: "{{ state_attr(sentry_image, 'entity_picture') | default('', true) }}"
+actions:
+  - if:
+      - condition: template
+        value_template: >
+          {{ (state_attr(sentry_sensor, 'images') | default([], true) | length) > 0
+             and (state_attr(sentry_image, 'entity_picture') | default('', true)) != '' }}
+    then:
+      - action: !input notify_service
+        data:
+          title: "StarPilot Sentry {{ states(sentry_sensor) | title }}"
+          message: >
+            Sentry {{ states(sentry_sensor) }} detected at
+            {{ state_attr(sentry_sensor, 'timestamp') | default('just now', true) }}.
+          data:
+            image: "{{ state_attr(sentry_image, 'entity_picture') }}"
+    else:
+      - action: !input notify_service
+        data:
+          title: "StarPilot Sentry {{ states(sentry_sensor) | title }}"
+          message: >
+            Sentry {{ states(sentry_sensor) }} detected at
+            {{ state_attr(sentry_sensor, 'timestamp') | default('just now', true) }}.
   - choose: []
     default: !input extra_actions

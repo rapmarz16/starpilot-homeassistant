@@ -19,9 +19,9 @@
       },
       "local": {
         "title": "Local LAN Connection",
-        "description": "Connect directly to Galaxy on your home Wi-Fi (for example {local_example} or your comma's LAN IPv4 address on port 8082). Note: local LAN connections use unencrypted HTTP; leave password blank if local password auth is not enabled.",
+        "description": "Connect directly to Galaxy on your home Wi-Fi (for example {local_example} or your comma's private LAN IPv4 address on port 8082). Note: local LAN connections use unencrypted HTTP; leave password blank if local password auth is not enabled.",
         "data": {
-          "host": "Hostname or IPv4 address",
+          "host": "Local hostname or private IPv4 address",
           "port": "Port",
           "password": "Galaxy password (optional on LAN)",
           "fallback_mode": "Optional fallback connection"
@@ -43,7 +43,8 @@
         "data": {
           "fallback_firestar_url": "Fallback Firestar Link URL or 16-character slug",
           "fallback_host": "Fallback hostname or IPv4 address",
-          "fallback_port": "Fallback port"
+          "fallback_port": "Fallback port",
+          "password": "Galaxy password (required for Firestar Link / Tailscale)"
         }
       },
       "reauth_confirm": {
@@ -51,6 +52,7 @@
         "description": "Galaxy rejected the saved credentials. Enter your updated Galaxy password (and updated Firestar Link URL if you re-paired).",
         "data": {
           "firestar_url": "Firestar Link URL or 16-character slug",
+          "fallback_firestar_url": "Fallback Firestar Link URL or 16-character slug",
           "password": "Galaxy password"
         }
       }
@@ -58,9 +60,10 @@
     "error": {
       "cannot_connect": "Unable to reach StarPilot Galaxy. Make sure your comma device is powered on and connected.",
       "fallback_cannot_connect": "Primary endpoint connected, but the fallback endpoint could not be reached.",
+      "endpoint_mismatch": "Primary and fallback endpoints appear to belong to different StarPilot vehicles.",
       "invalid_auth": "Invalid Galaxy password or unpaired Firestar Link.",
       "invalid_firestar_url": "Enter your Firestar Link URL with its 16-character slug, or just the 16-character slug.",
-      "invalid_host": "Enter a valid plain hostname or IPv4 address without scheme, path, or port.",
+      "invalid_host": "Enter a valid private RFC1918 LAN IPv4 address or local hostname (such as galaxy.local) without scheme, path, or port.",
       "invalid_tailscale_ip": "Tailscale requires a literal IPv4 address in the 100.64.0.0/10 range.",
       "already_configured": "Another StarPilot entry is already configured for this device.",
       "unknown": "Unexpected error while connecting to StarPilot."
@@ -75,8 +78,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "StarPilot Polling & Battery Protection",
-        "description": "Tune how often Home Assistant polls your device while driving, parked, or offline. Battery-safe defaults protect comma-power 12V batteries from drain.",
+        "title": "StarPilot Polling, Battery Protection & Geocoding",
+        "description": "Tune how often Home Assistant polls your device while driving, parked, or offline, and configure optional address lookup (powered by OpenStreetMap Nominatim by default, or leave the geocoder URL blank to disable external lookups).",
         "data": {
           "active_scan_interval": "Active / driving poll interval (seconds)",
           "heavy_scan_interval": "Drive stats & updates refresh interval while driving (seconds)",
@@ -85,9 +88,14 @@
           "offline_scan_interval": "Offline retry interval (seconds)",
           "low_voltage_threshold": "Low 12V battery backoff threshold (volts)",
           "enable_sentry_polling": "Poll Sentry Mode events & notifications",
-          "show_sidebar_dashboard": "Show built-in StarPilot Galaxy dashboard in sidebar"
+          "show_sidebar_dashboard": "Show built-in StarPilot Galaxy dashboard in sidebar",
+          "geocoder_url": "Nominatim geocoder search URL (blank disables external address search)",
+          "geocoder_proximity_bias": "Bias address searches near your approximate region (~11 km grid)"
         }
       }
+    },
+    "error": {
+      "invalid_geocoder_url": "Enter a valid Nominatim search URL or leave blank to disable external address lookup."
     }
   },
   "entity": {
@@ -96,7 +104,8 @@
       "driving": { "name": "Driving" },
       "update_available": { "name": "Update available" },
       "low_voltage_backoff": { "name": "Low-voltage battery protection" },
-      "parked_polling_paused": { "name": "Parked polling paused" }
+      "parked_polling_paused": { "name": "Parked polling paused" },
+      "parked_snapshot_available": { "name": "Cached parked snapshot available" }
     },
     "button": {
       "refresh": { "name": "Refresh now" },

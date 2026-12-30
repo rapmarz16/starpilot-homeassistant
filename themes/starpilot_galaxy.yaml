@@ -1,7 +1,9 @@
-# StarPilot Galaxy Theme for Home Assistant
-# Modeled directly on StarPilot's official Galaxy UI design tokens (galaxy.css).
+# StarPilot Galaxy-Inspired Theme for Home Assistant (Optional YAML Copy)
 #
-# Install:
+# NOTE: The StarPilot integration automatically registers this theme in Home
+# Assistant — you only need this YAML file if you want to customize it manually.
+#
+# Manual install / override:
 # 1. Copy this file into `/config/themes/starpilot_galaxy.yaml`.
 # 2. Ensure `configuration.yaml` includes:
 #      frontend:

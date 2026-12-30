@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a bug or unexpected behavior during the StarPilot HA beta
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thanks for helping beta test **StarPilot for Home Assistant (Unofficial)**!
+        Please make sure you do **not** paste your Galaxy password, Firestar Link slug,
+        or personal home address below.
+  - type: input
+    id: version
+    attributes:
+      label: Integration version
+      placeholder: e.g. v0.1.17
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: e.g. 2026.12.0
+    validations:
+      required: true
+  - type: dropdown
+    id: connection_mode
+    attributes:
+      label: Connection mode
+      options:
+        - Firestar Link
+        - Local LAN
+        - Tailscale IPv4
+        - Primary + Fallback pair
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics / logs
+      description: >
+        Attach output from Settings -> Devices & Services -> StarPilot -> Download diagnostics
+        (automatically redacts passwords, Firestar slugs, and GPS coordinates) or relevant HA logs.
+      render: text

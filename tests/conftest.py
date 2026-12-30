@@ -10,8 +10,6 @@ import sys
 import types
 from typing import Any, Generic, TypeVar
 
-import aiohttp
-
 _T = TypeVar("_T")
 
 
@@ -45,6 +43,7 @@ def _install_ha_shims() -> None:
     ep_mod = _make_mod("homeassistant.helpers.entity_platform")
     rs_mod = _make_mod("homeassistant.helpers.restore_state")
     sel_mod = _make_mod("homeassistant.helpers.selector")
+    svc_mod = _make_mod("homeassistant.helpers.service")
     uc_mod = _make_mod("homeassistant.helpers.update_coordinator")
 
     _make_mod("homeassistant.components")
@@ -93,6 +92,8 @@ def _install_ha_shims() -> None:
     const_mod.PERCENTAGE = "%"
     const_mod.EVENT_THEMES_UPDATED = "themes_updated"
     const_mod.EVENT_LOVELACE_UPDATED = "lovelace_updated"
+    const_mod.EVENT_HOMEASSISTANT_STOP = "homeassistant_stop"
+    const_mod.EVENT_HOMEASSISTANT_STARTED = "homeassistant_started"
     const_mod.UnitOfElectricPotential = UnitOfElectricPotential
     const_mod.UnitOfLength = UnitOfLength
     const_mod.UnitOfTemperature = UnitOfTemperature
@@ -107,6 +108,7 @@ def _install_ha_shims() -> None:
     class ServiceRegistry:
         def __init__(self) -> None:
             self._services: dict[tuple[str, str], tuple[Callable[..., Any], Any]] = {}
+            self.admin_services: set[tuple[str, str]] = set()
 
         def has_service(self, domain: str, service: str) -> bool:
             return (domain, service) in self._services
@@ -122,6 +124,7 @@ def _install_ha_shims() -> None:
 
         def async_remove(self, domain: str, service: str) -> None:
             self._services.pop((domain, service), None)
+            self.admin_services.discard((domain, service))
 
         async def async_call(
             self, domain: str, service: str, service_data: dict[str, Any] | None = None
@@ -131,6 +134,18 @@ def _install_ha_shims() -> None:
             if schema is not None:
                 data = schema(data)
             await handler(ServiceCall(domain, service, data))
+
+    def _async_register_admin_service(
+        hass: Any,
+        domain: str,
+        service: str,
+        handler: Callable[..., Any],
+        schema: Any = None,
+    ) -> None:
+        hass.services.async_register(domain, service, handler, schema=schema)
+        hass.services.admin_services.add((domain, service))
+
+    svc_mod.async_register_admin_service = _async_register_admin_service
 
     class ConfigEntriesManager:
         def __init__(self) -> None:
@@ -170,7 +185,7 @@ def _install_ha_shims() -> None:
             self.fired: list[Event] = []
 
         def async_listen(
-            self, event_type: str, listener: Callable[[Event], None]
+            self, event_type: str, listener: Callable[[Event], Any]
         ) -> Callable[[], None]:
             self._listeners.setdefault(event_type, []).append(listener)
 
@@ -179,6 +194,16 @@ def _install_ha_shims() -> None:
                 if listener in lst:
                     lst.remove(listener)
 
+            return _unsub
+
+        def async_listen_once(
+            self, event_type: str, listener: Callable[[Event], Any]
+        ) -> Callable[[], None]:
+            def _once(ev: Event) -> Any:
+                _unsub()
+                return listener(ev)
+
+            _unsub = self.async_listen(event_type, _once)
             return _unsub
 
         def async_fire(
@@ -229,12 +254,14 @@ def _install_ha_shims() -> None:
             title: str = "My Civic",
             data: dict[str, Any] | None = None,
             options: dict[str, Any] | None = None,
+            disabled_by: str | None = None,
         ) -> None:
             self.entry_id = entry_id
             self.unique_id = unique_id
             self.title = title
             self.data = dict(data or {})
             self.options = dict(options or {})
+            self.disabled_by = disabled_by
             self.runtime_data: Any = None
             self._unload_callbacks: list[Callable[[], None]] = []
             self._update_listeners: list[Callable[..., Any]] = []
@@ -245,6 +272,13 @@ def _install_ha_shims() -> None:
 
         def async_on_unload(self, func: Callable[[], None]) -> None:
             self._unload_callbacks.append(func)
+
+        def async_create_background_task(
+            self, hass: Any, coro: Any, name: str = ""
+        ) -> Any:
+            import asyncio
+
+            return asyncio.create_task(coro)
 
     class AbortFlow(Exception):
         def __init__(self, reason: str) -> None:
@@ -373,16 +407,35 @@ def _install_ha_shims() -> None:
     class _DeviceEntry:
         id: str
         config_entries: set[str]
+        identifiers: set[tuple[str, str]] = field(default_factory=set)
 
     class _DeviceRegistry:
         def __init__(self) -> None:
             self._devices: dict[str, _DeviceEntry] = {}
 
-        def register(self, device_id: str, entry_id: str) -> None:
-            self._devices[device_id] = _DeviceEntry(device_id, {entry_id})
+        def register(
+            self,
+            device_id: str,
+            entry_id: str,
+            *,
+            identifiers: set[tuple[str, str]] | None = None,
+        ) -> None:
+            self._devices[device_id] = _DeviceEntry(
+                device_id, {entry_id}, set(identifiers or set())
+            )
 
         def async_get(self, device_id: str) -> _DeviceEntry | None:
             return self._devices.get(device_id)
+
+        def async_get_device(
+            self, *, identifiers: set[tuple[str, str]] | None = None
+        ) -> _DeviceEntry | None:
+            if not identifiers:
+                return None
+            for dev in self._devices.values():
+                if dev.identifiers & identifiers:
+                    return dev
+            return None
 
     @dataclass
     class _RegistryEntity:
@@ -507,11 +560,13 @@ def _install_ha_shims() -> None:
             logger: Any,
             *,
             name: str,
+            config_entry: Any = None,
             update_interval: timedelta | None = None,
         ) -> None:
             self.hass = hass
             self.logger = logger
             self.name = name
+            self.config_entry = config_entry
             self.update_interval = update_interval
             self.data: Any = None
 

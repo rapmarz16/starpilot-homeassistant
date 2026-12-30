@@ -16,23 +16,19 @@ from custom_components.starpilot.api import (
     GalaxyEndpoint,
     StarPilotAuthError,
     StarPilotConnectionError,
+    StarPilotError,
+    StarPilotRateLimitError,
 )
 from custom_components.starpilot.const import (
     CONF_ACTIVE_SCAN_INTERVAL,
-    CONF_DEVICE_NAME,
-    CONF_ENABLE_SENTRY_POLLING,
-    CONF_HEAVY_SCAN_INTERVAL,
     CONF_LOW_VOLTAGE_THRESHOLD,
     CONF_OFFLINE_SCAN_INTERVAL,
     CONF_PARKED_POLL_MODE,
     CONF_PARKED_SCAN_INTERVAL,
     LOW_VOLTAGE_MIN_INTERVAL,
-    PARKED_MODE_HEARTBEAT_ONLY,
     PARKED_MODE_PAUSE,
     PAUSE_VOLTAGE_CHECK_INTERVAL,
     STATE_DRIVING,
-    STATE_OFFLINE,
-    STATE_PARKED,
     STATE_UNKNOWN,
 )
 from custom_components.starpilot.coordinator import StarPilotDataUpdateCoordinator
@@ -65,7 +61,9 @@ class MockGalaxyClient:
         self.calls: list[str] = []
         self.device_state: dict[str, Any] | Exception = dict(DEVICE_STATE_DRIVING)
         self.system_summary: dict[str, Any] | Exception = dict(SYSTEM_SUMMARY_NORMAL)
+        self.navigation_status: dict[str, Any] | Exception = dict(NAVIGATION_STATUS_RESPONSE)
         self.drive_stats: dict[str, Any] = dict(DRIVE_STATS_RESPONSE)
+        self.software_status_event: Any = None
 
     async def async_get_device_state(self) -> dict[str, Any]:
         self.calls.append("device_state")
@@ -81,7 +79,9 @@ class MockGalaxyClient:
 
     async def async_get_navigation_status(self) -> dict[str, Any]:
         self.calls.append("navigation_status")
-        return dict(NAVIGATION_STATUS_RESPONSE)
+        if isinstance(self.navigation_status, Exception):
+            raise self.navigation_status
+        return self.navigation_status
 
     async def async_get_device_name(self) -> str:
         self.calls.append("device_name")
@@ -93,6 +93,8 @@ class MockGalaxyClient:
 
     async def async_get_software_status(self) -> dict[str, Any]:
         self.calls.append("software_status")
+        if self.software_status_event is not None:
+            self.software_status_event.set()
         return dict(SOFTWARE_STATUS_RESPONSE)
 
     async def async_get_model_status(self) -> dict[str, Any]:
@@ -207,8 +209,8 @@ async def test_pause_mode_still_checks_voltage_periodically_and_lengthens_backof
     assert coord.update_interval >= timedelta(seconds=LOW_VOLTAGE_MIN_INTERVAL)
 
 
-async def test_unknown_state_preserves_parked_interval_and_mid_tick_drop_aborts() -> None:
-    """state: null maps to STATE_UNKNOWN (no 30s polling); mid-tick disconnect marks offline immediately."""
+async def test_unknown_state_preserves_parked_interval_and_optional_errors_stay_online() -> None:
+    """state: null keeps parked interval; optional endpoint errors keep car online and short-circuit."""
     hass = HomeAssistant()
     entry = ConfigEntry(
         options={
@@ -230,18 +232,54 @@ async def test_unknown_state_preserves_parked_interval_and_mid_tick_drop_aborts(
     assert coord.update_interval == timedelta(seconds=600)
     assert client.calls == ["device_state"]
 
-    # Mid-tick connection error aborts immediately and marks offline
+    # Optional endpoint connection errors do NOT mark an online car offline,
+    # and short-circuit remaining optional calls after 2 consecutive failures
     client.calls.clear()
     client.device_state = dict(DEVICE_STATE_DRIVING)
-    client.system_summary = StarPilotConnectionError("dropped mid-tick")
+    client.system_summary = StarPilotConnectionError("slow optional endpoint")
+    client.navigation_status = StarPilotConnectionError("slow nav endpoint")
+    coord._force_full_next = True
+    await coord.async_request_refresh()
+    assert coord.data.online is True
+    assert coord.data.vehicle_state == STATE_DRIVING
+    assert "drive_stats:America/New_York" not in client.calls
+
+    # Heartbeat error (429 / generic StarPilotError) is handled without crashing
+    client.device_state = StarPilotRateLimitError("slow down", retry_after=90.0)
+    await coord.async_request_refresh()
+    assert coord.update_interval == timedelta(seconds=90)
+
+    client.device_state = StarPilotError("malformed heartbeat json")
     await coord.async_request_refresh()
     assert coord.data.online is False
-    assert coord.data.vehicle_state == STATE_OFFLINE
-    assert "navigation_status" not in client.calls
+
+
+async def test_transient_auth_error_retries_once_before_reauth_and_driving_parked_confirm() -> None:
+    """After initial setup, 1 transient auth error retries before raising ConfigEntryAuthFailed."""
+    hass = HomeAssistant()
+    entry = ConfigEntry(options={CONF_PARKED_POLL_MODE: PARKED_MODE_PAUSE})
+    client = MockGalaxyClient()
+    client.device_state = dict(DEVICE_STATE_DRIVING)
+    coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
+    await coord.async_config_entry_first_refresh()
+    assert coord.data.online is True
+
+    # Transition driving -> parked with unchanged routeId triggers 1 confirming check before settling
+    client.device_state = dict(DEVICE_STATE_PARKED)
+    await coord.async_request_refresh()
+    assert coord._parked_post_drive_synced is False
+    await coord.async_request_refresh()
+    assert coord._parked_post_drive_synced is True
+
+    # First transient auth error after setup keeps cached data; second consecutive triggers reauth
+    client.device_state = StarPilotAuthError("transient gateway hiccup")
+    await coord.async_request_refresh()
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coord.async_request_refresh()
 
 
 async def test_optional_endpoint_auth_error_triggers_reauth() -> None:
-    """StarPilotAuthError from an optional endpoint still raises ConfigEntryAuthFailed."""
+    """StarPilotAuthError from an optional endpoint still raises ConfigEntryAuthFailed on setup."""
     hass = HomeAssistant()
     entry = ConfigEntry()
     client = MockGalaxyClient()
@@ -263,8 +301,10 @@ async def test_software_followup_refreshes_run_and_cancel_cleanly() -> None:
     await coord.async_config_entry_first_refresh()
 
     client.calls.clear()
-    coord.schedule_software_followup_refreshes(delays=(0.01, 0.02))
-    await asyncio.sleep(0.06)
+    coord.schedule_software_followup_refreshes(delays=(0.0, 0.0))
+    task = coord._software_followup_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=2.0)
     assert client.calls.count("software_status") == 2
 
     # Schedule a long follow-up and verify cancel cleans it up without error

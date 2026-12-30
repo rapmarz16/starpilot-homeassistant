@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, patch
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from custom_components.starpilot.api import StarPilotAuthError, StarPilotConnectionError
+from custom_components.starpilot.api import (
+    StarPilotAuthError,
+    StarPilotConnectionError,
+    StarPilotEndpointMismatchError,
+)
 from custom_components.starpilot.config_flow import (
     StarPilotConfigFlow,
     StarPilotOptionsFlow,
@@ -20,6 +24,8 @@ from custom_components.starpilot.const import (
     CONF_FALLBACK_FIRESTAR_URL,
     CONF_FALLBACK_MODE,
     CONF_FIRESTAR_URL,
+    CONF_GEOCODER_PROXIMITY_BIAS,
+    CONF_GEOCODER_URL,
     CONF_HEAVY_SCAN_INTERVAL,
     CONF_HOST,
     CONF_LOW_VOLTAGE_THRESHOLD,
@@ -28,9 +34,9 @@ from custom_components.starpilot.const import (
     CONF_PARKED_SCAN_INTERVAL,
     CONF_PASSWORD,
     CONF_PORT,
+    CONF_SHOW_SIDEBAR_DASHBOARD,
     CONN_FIRESTAR,
     CONN_LOCAL,
-    CONN_TAILSCALE,
     DEFAULT_FIRESTAR_URL,
     FALLBACK_NONE,
     PARKED_MODE_PAUSE,
@@ -256,8 +262,90 @@ async def test_options_flow_uses_options_flow_with_reload() -> None:
             CONF_OFFLINE_SCAN_INTERVAL: 180,
             CONF_LOW_VOLTAGE_THRESHOLD: 12.2,
             CONF_ENABLE_SENTRY_POLLING: False,
+            CONF_SHOW_SIDEBAR_DASHBOARD: True,
+            CONF_GEOCODER_URL: "",
+            CONF_GEOCODER_PROXIMITY_BIAS: False,
         }
     )
     assert saved["type"] == "create_entry"
     assert saved["data"][CONF_PARKED_POLL_MODE] == PARKED_MODE_PAUSE
     assert saved["data"][CONF_LOW_VOLTAGE_THRESHOLD] == 12.2
+    assert saved["data"][CONF_SHOW_SIDEBAR_DASHBOARD] is True
+    assert saved["data"][CONF_GEOCODER_URL] == ""
+    assert saved["data"][CONF_GEOCODER_PROXIMITY_BIAS] is False
+
+    # Invalid geocoder URL is rejected cleanly
+    bad_geo = await opts_flow.async_step_init({CONF_GEOCODER_URL: "ftp://bad.example"})
+    assert bad_geo["type"] == "form"
+    assert bad_geo["errors"][CONF_GEOCODER_URL] == "invalid_geocoder_url"
+
+
+async def test_fallback_password_reauth_fallback_and_reconfigure_mode_swap() -> None:
+    """Verify H6 fixes: blank LAN password + Firestar fallback, fallback reauth, mode swap cleanup."""
+    hass = HomeAssistant()
+    flow = _make_flow(hass)
+
+    # Blank password on LAN + Firestar fallback -> fallback schema includes password field
+    fb_form = await flow.async_step_local(
+        {
+            CONF_HOST: "galaxy.local",
+            CONF_PORT: 8082,
+            CONF_PASSWORD: "",
+            CONF_FALLBACK_MODE: CONN_FIRESTAR,
+        }
+    )
+    assert fb_form["step_id"] == "fallback"
+    schema_keys = {str(k) for k in fb_form["data_schema"].schema}
+    assert CONF_PASSWORD in schema_keys
+    assert CONF_FALLBACK_FIRESTAR_URL in schema_keys
+
+    # Endpoint mismatch surfaces endpoint_mismatch error
+    with patch(
+        "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
+        new=AsyncMock(side_effect=StarPilotEndpointMismatchError("different cars")),
+    ):
+        mismatch = await flow.async_step_fallback(
+            {CONF_FALLBACK_FIRESTAR_URL: FIRESTAR_URL, CONF_PASSWORD: "secret"}
+        )
+    assert mismatch["errors"]["base"] == "endpoint_mismatch"
+
+    # Reauth on LAN + Firestar fallback shows fallback_firestar_url and validates fallback
+    entry = ConfigEntry(
+        entry_id="e_fb",
+        unique_id=f"starpilot_{VALID_SLUG}",
+        data={
+            CONF_CONNECTION_MODE: CONN_LOCAL,
+            CONF_HOST: "galaxy.local",
+            CONF_PORT: 8082,
+            CONF_PASSWORD: "old",
+            CONF_FALLBACK_MODE: CONN_FIRESTAR,
+            CONF_FALLBACK_FIRESTAR_URL: FIRESTAR_URL,
+        },
+    )
+    hass.config_entries.add(entry)
+    reauth_flow = _make_flow(hass)
+    reauth_flow.context = {"entry_id": "e_fb"}
+    reauth_form = await reauth_flow.async_step_reauth(entry.data)
+    reauth_keys = {str(k) for k in reauth_form["data_schema"].schema}
+    assert CONF_FALLBACK_FIRESTAR_URL in reauth_keys
+
+    # Reconfigure swapping primary to firestar when old fallback was firestar resets fallback to none
+    reconf_flow = _make_flow(hass)
+    reconf_flow.context = {"entry_id": "e_fb"}
+    await reconf_flow.async_step_reconfigure()
+    step2 = await reconf_flow.async_step_user({CONF_CONNECTION_MODE: CONN_FIRESTAR})
+    assert _schema_defaults(step2["data_schema"])[CONF_FALLBACK_MODE] == FALLBACK_NONE
+    with patch(
+        "custom_components.starpilot.config_flow.StarPilotGalaxyClient.async_validate_connection",
+        new=AsyncMock(return_value={"device_name": "My Civic", "unique_id": f"starpilot_{VALID_SLUG}"}),
+    ):
+        done = await reconf_flow.async_step_firestar(
+            {
+                CONF_FIRESTAR_URL: FIRESTAR_URL,
+                CONF_PASSWORD: "pw",
+                CONF_FALLBACK_MODE: FALLBACK_NONE,
+            }
+        )
+    assert done["type"] == "abort"
+    assert CONF_HOST not in entry.data
+    assert CONF_FALLBACK_FIRESTAR_URL not in entry.data

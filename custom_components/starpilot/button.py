@@ -47,6 +47,10 @@ async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -
         raise HomeAssistantError(
             f"StarPilot updates require the vehicle to be parked (currently {data.vehicle_state})"
         )
+    if data.low_voltage_backoff:
+        raise HomeAssistantError(
+            "StarPilot updates are blocked during low 12V battery protection"
+        )
     sw = data.software_status if isinstance(data.software_status, dict) else {}
     updater = sw.get("updater") if isinstance(sw.get("updater"), dict) else {}
     installed = sw.get("installed") if isinstance(sw.get("installed"), dict) else {}

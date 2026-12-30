@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+import math
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -39,40 +40,51 @@ def _dict(parent: Any, key: str) -> dict[str, Any]:
     return {}
 
 
+def _finite_float(value: Any) -> float | None:
+    """Return finite float, rejecting booleans, NaN, Inf, and non-numeric strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
 def _int_or_none(value: Any) -> int | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return int(round(value))
+    fval = _finite_float(value)
+    if fval is not None:
+        return int(round(fval))
     return None
 
 
 def _meters_to_km(value: Any) -> float | None:
-    if isinstance(value, (int, float)):
-        return round(float(value) / 1000.0, 2)
+    fval = _finite_float(value)
+    if fval is not None:
+        return round(fval / 1000.0, 2)
     return None
 
 
 def _seconds_to_minutes(value: Any) -> float | None:
-    if isinstance(value, (int, float)):
-        return round(float(value) / 60.0, 1)
+    fval = _finite_float(value)
+    if fval is not None:
+        return round(fval / 60.0, 1)
     return None
 
 
 def _total_engaged_percent(data: StarPilotData) -> float | None:
     totals = _dict(data.drive_stats, "totals")
-    dur = totals.get("durationSeconds")
-    eng = totals.get("engagedSeconds")
-    if isinstance(dur, (int, float)) and dur > 0 and isinstance(eng, (int, float)):
-        return round(100.0 * float(eng) / float(dur), 1)
+    dur = _finite_float(totals.get("durationSeconds"))
+    eng = _finite_float(totals.get("engagedSeconds"))
+    if dur is not None and dur > 0 and eng is not None:
+        return round(100.0 * eng / dur, 1)
     return None
 
 
 def _storage_percent(storage: dict[str, Any] | None) -> float | None:
     if not isinstance(storage, dict):
         return None
-    used = storage.get("usedGiB")
-    total = storage.get("totalGiB")
-    if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
-        return round(100.0 * float(used) / float(total), 1)
+    used = _finite_float(storage.get("usedGiB"))
+    total = _finite_float(storage.get("totalGiB"))
+    if used is not None and total is not None and total > 0:
+        return round(100.0 * used / total, 1)
     return None
 
 
@@ -93,6 +105,13 @@ def _resolve_active_model(data: StarPilotData) -> str | None:
     return model_id
 
 
+def _safe_int_ms(value: Any) -> int:
+    fval = _finite_float(value)
+    if fval is not None and fval > 0:
+        return int(fval)
+    return 0
+
+
 def _latest_sentry_event(data: StarPilotData) -> dict[str, Any] | None:
     events = data.sentry_events.get("events") if isinstance(data.sentry_events, dict) else None
     if not isinstance(events, list) or not events:
@@ -100,13 +119,21 @@ def _latest_sentry_event(data: StarPilotData) -> dict[str, Any] | None:
     valid = [e for e in events if isinstance(e, dict)]
     if not valid:
         return None
-    return max(valid, key=lambda e: int(e.get("systemTimeMs") or 0))
+    return max(valid, key=lambda e: _safe_int_ms(e.get("systemTimeMs")))
 
 
-def _iso_utc(ts: Any) -> str | None:
-    if isinstance(ts, (int, float)) and ts > 0:
-        return datetime.fromtimestamp(float(ts), timezone.utc).isoformat()
-    return None
+def _iso_utc(ts: Any, *, is_ms: bool = False) -> str | None:
+    """Safely convert a Unix timestamp (s or ms) to ISO-8601 UTC without crashing."""
+    fval = _finite_float(ts)
+    if fval is None or fval <= 0:
+        return None
+    secs = fval / 1000.0 if is_ms else fval
+    if secs <= 0 or secs >= 4_102_444_800.0:  # cap at year 2100
+        return None
+    try:
+        return datetime.fromtimestamp(secs, UTC).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def _updater_status_value(data: StarPilotData) -> str | None:
@@ -186,6 +213,7 @@ class StarPilotSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[StarPilotData], Any]
     attrs_fn: Callable[[StarPilotData], dict[str, Any] | None] | None = None
+    has_data_fn: Callable[[StarPilotData], bool] | None = None
     persist_offline: bool = True
 
 
@@ -270,7 +298,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         icon="mdi:road-variant",
-        value_fn=lambda d: _dict(d.drive_stats, "totals").get("aolPercent"),
+        value_fn=lambda d: _finite_float(_dict(d.drive_stats, "totals").get("aolPercent")),
     ),
     StarPilotSensorEntityDescription(
         key="week_distance",
@@ -312,7 +340,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         icon="mdi:steering",
-        value_fn=lambda d: _dict(d.drive_stats, "week").get("engagedPercent"),
+        value_fn=lambda d: _finite_float(_dict(d.drive_stats, "week").get("engagedPercent")),
     ),
     StarPilotSensorEntityDescription(
         key="week_aol_percent",
@@ -321,7 +349,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         icon="mdi:road-variant",
-        value_fn=lambda d: _dict(d.drive_stats, "week").get("aolPercent"),
+        value_fn=lambda d: _finite_float(_dict(d.drive_stats, "week").get("aolPercent")),
     ),
     StarPilotSensorEntityDescription(
         key="last_drive_distance",
@@ -334,12 +362,8 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         value_fn=lambda d: _meters_to_km(_dict(d.drive_stats, "lastDrive").get("distanceMeters")),
         attrs_fn=lambda d: {
             "route_id": ld.get("routeId"),
-            "start_time": datetime.fromtimestamp(ld["startTime"], timezone.utc).isoformat()
-            if isinstance(ld.get("startTime"), (int, float))
-            else None,
-            "end_time": datetime.fromtimestamp(ld["endTime"], timezone.utc).isoformat()
-            if isinstance(ld.get("endTime"), (int, float))
-            else None,
+            "start_time": _iso_utc(ld.get("startTime")),
+            "end_time": _iso_utc(ld.get("endTime")),
             "complete": ld.get("complete"),
             "model": ld.get("model"),
         }
@@ -365,7 +389,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         icon="mdi:steering",
-        value_fn=lambda d: _dict(d.drive_stats, "lastDrive").get("engagedPercent"),
+        value_fn=lambda d: _finite_float(_dict(d.drive_stats, "lastDrive").get("engagedPercent")),
     ),
     StarPilotSensorEntityDescription(
         key="last_drive_aol_percent",
@@ -374,7 +398,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         icon="mdi:road-variant",
-        value_fn=lambda d: _dict(d.drive_stats, "lastDrive").get("aolPercent"),
+        value_fn=lambda d: _finite_float(_dict(d.drive_stats, "lastDrive").get("aolPercent")),
     ),
     StarPilotSensorEntityDescription(
         key="last_drive_distracted",
@@ -407,14 +431,14 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
         suggested_display_precision=2,
         icon="mdi:car-battery",
-        value_fn=lambda d: d.system_summary.get("batteryVoltage"),
+        value_fn=lambda d: _finite_float(d.system_summary.get("batteryVoltage")),
         attrs_fn=lambda d: {
             "power_source": "vehicle_12v"
-            if d.system_summary["batteryVoltage"] > MIN_12V_BUS_VOLTAGE
+            if bv > MIN_12V_BUS_VOLTAGE
             else "usb_5v"
         }
-        if isinstance(d.system_summary.get("batteryVoltage"), (int, float))
-        and d.system_summary["batteryVoltage"] > 0
+        if (bv := _finite_float(d.system_summary.get("batteryVoltage"))) is not None
+        and bv > 0
         else None,
         persist_offline=True,
     ),
@@ -426,7 +450,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: _dict(d.system_summary, "vitals").get("cpuTempC"),
+        value_fn=lambda d: _finite_float(_dict(d.system_summary, "vitals").get("cpuTempC")),
         persist_offline=False,
     ),
     StarPilotSensorEntityDescription(
@@ -437,7 +461,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: _dict(d.system_summary, "vitals").get("gpuTempC"),
+        value_fn=lambda d: _finite_float(_dict(d.system_summary, "vitals").get("gpuTempC")),
         persist_offline=False,
     ),
     StarPilotSensorEntityDescription(
@@ -449,7 +473,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda d: _dict(d.system_summary, "vitals").get("hotspotTempC"),
+        value_fn=lambda d: _finite_float(_dict(d.system_summary, "vitals").get("hotspotTempC")),
         persist_offline=False,
     ),
     StarPilotSensorEntityDescription(
@@ -460,7 +484,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:cpu-64-bit",
-        value_fn=lambda d: d.system_summary.get("cpuPercent"),
+        value_fn=lambda d: _finite_float(d.system_summary.get("cpuPercent")),
         persist_offline=False,
     ),
     StarPilotSensorEntityDescription(
@@ -471,7 +495,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:memory",
-        value_fn=lambda d: _dict(d.system_summary, "memory").get("percent"),
+        value_fn=lambda d: _finite_float(_dict(d.system_summary, "memory").get("percent")),
         attrs_fn=lambda d: {
             "used_mib": mem.get("usedMiB"),
             "available_mib": mem.get("availableMiB"),
@@ -615,6 +639,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         }
         if (dest := _dict(d.navigation_status, "destination"))
         else None,
+        has_data_fn=lambda d: bool(d.navigation_status),
     ),
     # --- Pillar 4: Sentry Mode ---
     StarPilotSensorEntityDescription(
@@ -658,18 +683,15 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         attrs_fn=lambda d: (
             {
                 "event_id": ev.get("eventId"),
-                "timestamp": datetime.fromtimestamp(
-                    ev["systemTimeMs"] / 1000.0, timezone.utc
-                ).isoformat()
-                if isinstance(ev.get("systemTimeMs"), (int, float))
-                and ev["systemTimeMs"] > 0
-                else None,
+                "timestamp": _iso_utc(ev.get("systemTimeMs"), is_ms=True),
                 "images": ev.get("images", []),
                 "simulated": ev.get("simulated", False),
             }
             if (ev := _latest_sentry_event(d)) is not None
             else None
         ),
+        has_data_fn=lambda d: isinstance(d.sentry_events, dict)
+        and "events" in d.sentry_events,
     ),
 )
 
@@ -729,6 +751,13 @@ class StarPilotSensor(StarPilotEntity, RestoreSensor):
                 if k not in _RESTORE_SKIP_ATTRS
             }
 
+    def _has_fresh_empty_online_data(self, data: StarPilotData | None) -> bool:
+        """Return True when online data explicitly confirms this field is cleared/empty."""
+        if data is None or not data.online:
+            return False
+        has_fn = self.entity_description.has_data_fn
+        return bool(has_fn(data)) if has_fn is not None else False
+
     @property
     def native_value(self) -> Any:
         """Return live coordinator value, falling back to restored value while offline."""
@@ -738,6 +767,10 @@ class StarPilotSensor(StarPilotEntity, RestoreSensor):
             if val is not None:
                 return val
             if not self.entity_description.persist_offline:
+                return None
+            if self._has_fresh_empty_online_data(data):
+                self._restored_value = None
+                self._restored_attrs = {}
                 return None
         if self.entity_description.persist_offline:
             return self._restored_value
@@ -753,6 +786,10 @@ class StarPilotSensor(StarPilotEntity, RestoreSensor):
             attrs = self.entity_description.attrs_fn(data)
             if attrs is not None:
                 return {k: v for k, v in attrs.items() if v is not None}
+            if self._has_fresh_empty_online_data(data):
+                self._restored_value = None
+                self._restored_attrs = {}
+                return None
         if self.entity_description.persist_offline and self._restored_attrs:
             return dict(self._restored_attrs)
         return None

@@ -4,14 +4,16 @@ blueprint:
     Notify you when your vehicle's 12V battery voltage reported by StarPilot drops
     below a safe threshold (especially helpful with comma power).
   domain: automation
+  source_url: https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/low_battery_alert.yaml
   input:
     battery_voltage_sensor:
       name: Car battery voltage sensor
       selector:
         entity:
-          domain: sensor
-          device_class: voltage
-          integration: starpilot
+          filter:
+            - domain: sensor
+              device_class: voltage
+              integration: starpilot
     voltage_threshold:
       name: Low voltage threshold (V)
       default: 12.0
@@ -30,26 +32,25 @@ blueprint:
           max: 60
           unit_of_measurement: min
     notify_service:
-      name: Notification service
-      description: e.g. notify.mobile_app_my_phone
-      default: notify.notify
+      name: Notification action
+      description: Enter your notification action, e.g. notify.mobile_app_my_phone
       selector:
         text:
 
 mode: single
 
-trigger:
-  - platform: numeric_state
+triggers:
+  - trigger: numeric_state
     entity_id: !input battery_voltage_sensor
     above: 7.5
     below: !input voltage_threshold
     for:
       minutes: !input duration_minutes
 
-action:
+actions:
   - variables:
       batt_sensor: !input battery_voltage_sensor
-  - service: !input notify_service
+  - action: !input notify_service
     data:
       title: "StarPilot Low 12V Battery Warning"
       message: >

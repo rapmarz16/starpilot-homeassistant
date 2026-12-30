@@ -43,6 +43,8 @@ CONF_OFFLINE_SCAN_INTERVAL: Final = "offline_scan_interval"
 CONF_LOW_VOLTAGE_THRESHOLD: Final = "low_voltage_threshold"
 CONF_ENABLE_SENTRY_POLLING: Final = "enable_sentry_polling"
 CONF_SHOW_SIDEBAR_DASHBOARD: Final = "show_sidebar_dashboard"
+CONF_GEOCODER_URL: Final = "geocoder_url"
+CONF_GEOCODER_PROXIMITY_BIAS: Final = "geocoder_proximity_bias"
 
 # Parked polling modes
 PARKED_MODE_NORMAL: Final = "normal"
@@ -58,6 +60,8 @@ DEFAULT_OFFLINE_SCAN_INTERVAL: Final = 120
 DEFAULT_LOW_VOLTAGE_THRESHOLD: Final = 12.0
 DEFAULT_ENABLE_SENTRY_POLLING: Final = True
 DEFAULT_SHOW_SIDEBAR_DASHBOARD: Final = True
+DEFAULT_GEOCODER_URL: Final = "https://nominatim.openstreetmap.org/search"
+DEFAULT_GEOCODER_PROXIMITY_BIAS: Final = True
 
 # Battery protection & reliability guardrails
 PAUSE_VOLTAGE_CHECK_INTERVAL: Final = 1800  # 30 min slow 12V safety check in pause mode
@@ -69,6 +73,7 @@ TICK_DEADLINE_SECONDS: Final = 25.0  # Overall time cap for one coordinator tick
 PRIMARY_FAILBACK_INTERVAL: Final = 600.0  # Retry primary endpoint every 10 min after failover
 CAMERA_CAPTURE_COOLDOWN: Final = 60.0  # Minimum seconds between parked camera captures
 MAX_IMAGE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JPEG responses
+MAX_JSON_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JSON responses
 
 # Request timeouts (seconds)
 DEFAULT_REQUEST_TIMEOUT: Final = 8

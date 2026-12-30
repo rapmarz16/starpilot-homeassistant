@@ -3,39 +3,41 @@ blueprint:
   description: >
     Send a notification when a StarPilot software or AGNOS OS update is ready.
   domain: automation
+  source_url: https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/update_available_alert.yaml
   input:
     update_binary_sensor:
       name: StarPilot update available binary sensor
       selector:
         entity:
-          domain: binary_sensor
-          device_class: update
-          integration: starpilot
+          filter:
+            - domain: binary_sensor
+              device_class: update
+              integration: starpilot
     software_branch_sensor:
       name: Software branch sensor
       selector:
         entity:
-          domain: sensor
-          integration: starpilot
+          filter:
+            - domain: sensor
+              integration: starpilot
     notify_service:
-      name: Notification service
-      description: e.g. notify.mobile_app_my_phone
-      default: notify.notify
+      name: Notification action
+      description: Enter your notification action, e.g. notify.mobile_app_my_phone
       selector:
         text:
 
 mode: single
 
-trigger:
-  - platform: state
+triggers:
+  - trigger: state
     entity_id: !input update_binary_sensor
     from: "off"
     to: "on"
 
-action:
+actions:
   - variables:
       branch_sensor: !input software_branch_sensor
-  - service: !input notify_service
+  - action: !input notify_service
     data:
       title: "StarPilot Update Available"
       message: >

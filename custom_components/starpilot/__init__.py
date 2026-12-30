@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import StarPilotGalaxyClient
@@ -31,6 +34,12 @@ def create_isolated_session(hass: HomeAssistant) -> aiohttp.ClientSession:
     return aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
 
 
+async def _async_close_session(session: Any) -> None:
+    """Safely close an isolated aiohttp ClientSession if still open."""
+    if session is not None and hasattr(session, "close") and not getattr(session, "closed", False):
+        await session.close()
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -> bool:
     """Set up StarPilot from a config entry with an isolated cookie-free HTTP session."""
     endpoints = build_endpoints_from_data(entry.data)
@@ -45,15 +54,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) ->
     try:
         await coordinator.async_config_entry_first_refresh()
     except Exception:
-        await session.close()
+        coordinator.async_cancel_pending_tasks()
+        await _async_close_session(session)
         raise
 
     entry.runtime_data = coordinator
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data[entry.entry_id] = coordinator
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    async_register_services(hass)
-    await async_sync_frontend(hass)
+    async def _on_ha_stop(_event: Event) -> None:
+        coordinator.async_cancel_pending_tasks()
+        await _async_close_session(session)
+
+    bus = getattr(hass, "bus", None)
+    if bus is not None and hasattr(bus, "async_listen_once"):
+        entry.async_on_unload(bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_ha_stop))
+
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        async_register_services(hass)
+        await async_sync_frontend(hass)
+    except Exception:
+        domain_data.pop(entry.entry_id, None)
+        if not domain_data:
+            async_unregister_services(hass)
+        coordinator.async_cancel_pending_tasks()
+        await _async_close_session(session)
+        raise
     return True
 
 
@@ -66,8 +93,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -
         if coordinator is not None:
             coordinator.async_cancel_pending_tasks()
             session = getattr(coordinator.client, "_session", None)
-            if session is not None and hasattr(session, "close"):
-                await session.close()
+            await _async_close_session(session)
         if not domain_data:
             async_unregister_services(hass)
         await async_sync_frontend(hass)

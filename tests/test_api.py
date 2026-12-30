@@ -15,22 +15,28 @@ from custom_components.starpilot.api import (
     StarPilotActionError,
     StarPilotAuthError,
     StarPilotConnectionError,
+    StarPilotEndpointMismatchError,
     StarPilotError,
     StarPilotGalaxyClient,
+    StarPilotRateLimitError,
     normalize_firestar_slug,
     normalize_local_host,
     validate_sentry_image_params,
     validate_tailscale_ipv4,
 )
-from custom_components.starpilot.const import CONN_FIRESTAR, CONN_LOCAL, CONN_TAILSCALE, MAX_IMAGE_BYTES
+from custom_components.starpilot.const import (
+    CONN_FIRESTAR,
+    CONN_LOCAL,
+    CONN_TAILSCALE,
+    MAX_IMAGE_BYTES,
+    MAX_JSON_BYTES,
+)
 
 from .fixtures import (
     DEVICE_NAME_RESPONSE,
     DEVICE_STATE_DRIVING,
     FIRESTAR_URL,
     GALAXY_STATUS_RESPONSE,
-    NAVIGATION_STATUS_RESPONSE,
-    SENTRY_NOTIFICATIONS_RESPONSE,
     SOFTWARE_STATUS_RESPONSE,
     SYSTEM_SUMMARY_NORMAL,
     VALID_SLUG,
@@ -57,8 +63,10 @@ class FakeResponse:
         body_bytes: bytes | None = None,
         content_type: str = "application/json",
         cookies: dict[str, str] | None = None,
+        set_cookie_headers: tuple[str, ...] = (),
         content_length: str | None = None,
         location: str | None = None,
+        retry_after: str | None = None,
     ) -> None:
         self.status = status
         self._json_data = json_data
@@ -69,10 +77,19 @@ class FakeResponse:
             self.cookies[k] = v
 
         class _Headers:
-            def __init__(self, ct: str, cl: str | None, loc: str | None) -> None:
+            def __init__(
+                self,
+                ct: str,
+                cl: str | None,
+                loc: str | None,
+                ra: str | None,
+                sc: tuple[str, ...],
+            ) -> None:
                 self._ct = ct
                 self._cl = cl
                 self._loc = loc
+                self._ra = ra
+                self._sc = sc
 
             def get(self, key: str, default: str = "") -> str:
                 low = key.lower()
@@ -82,12 +99,18 @@ class FakeResponse:
                     return self._cl
                 if low == "location" and self._loc is not None:
                     return self._loc
+                if low == "retry-after" and self._ra is not None:
+                    return self._ra
                 return default
 
             def getall(self, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+                if key.lower() == "set-cookie":
+                    return self._sc
                 return default
 
-        self.headers = _Headers(content_type, content_length, location)
+        self.headers = _Headers(
+            content_type, content_length, location, retry_after, set_cookie_headers
+        )
 
     async def __aenter__(self) -> FakeResponse:
         return self
@@ -150,14 +173,20 @@ def test_strict_host_tailscale_firestar_and_sentry_validation() -> None:
         with pytest.raises(ValueError):
             validate_tailscale_ipv4(bad_ts)
 
-    # Local LAN rejects https://, userinfo, paths, ports
+    # Local LAN rejects https://, userinfo, paths, ports, loopback, metadata, public IPs/domains
     assert normalize_local_host("galaxy.local") == "galaxy.local"
     assert normalize_local_host("192.168.1.50") == "192.168.1.50"
+    assert normalize_local_host("10.0.0.5") == "10.0.0.5"
     for bad_local in (
         "https://ha.example.com",
         "user@evil.com",
         "192.168.1.5/foo?x=1",
         "192.168.1.5:8082",
+        "127.0.0.1",
+        "169.254.169.254",
+        "8.8.8.8",
+        "localhost",
+        "example.com",
     ):
         with pytest.raises(ValueError):
             normalize_local_host(bad_local)
@@ -444,3 +473,93 @@ async def test_firestar_offline_503_json_is_connection_error_and_updater_retries
     res = await client.async_software_action("check")
     assert res == {"ok": True}
     assert sw_post_attempts == 2
+
+
+async def test_edge_cookie_unreachable_429_bounded_json_and_vehicle_mismatch() -> None:
+    """Verify H1 edge-cookie guard, M2 429/JSON cap, M3 bad Set-Cookie, and H5 vehicle mismatch."""
+    # Edge cookie (__cf_bm) on unreachable redirect must NOT be treated as valid session
+    def cf_unreachable_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if method == "GET" and url == FIRESTAR_URL:
+            return FakeResponse(200, content_type="text/html", cookies={"galaxy_login_device": VALID_SLUG})
+        return FakeResponse(
+            302,
+            location="/?error=comma-unreachable",
+            cookies={"__cf_bm": "edge_cookie_not_session"},
+            set_cookie_headers=("bad=[cookie",),
+        )
+
+    cf_client = StarPilotGalaxyClient(
+        FakeSession(cf_unreachable_handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
+        password="secret",
+    )
+    with pytest.raises(StarPilotConnectionError, match="unreachable"):
+        await cf_client.async_get_device_state()
+
+    # HTTP 429 parses Retry-After into StarPilotRateLimitError; oversized JSON is rejected
+    def rate_and_big_json(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if url.endswith("/api/auth/login"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if url.endswith("/api/device/state"):
+            return FakeResponse(429, retry_after="45")
+        if url.endswith("/api/system/summary"):
+            return FakeResponse(200, body_bytes=b"{" + b" " * (MAX_JSON_BYTES + 10) + b"}")
+        raise AssertionError(f"Unexpected {method} {url}")
+
+    rl_client = StarPilotGalaxyClient(
+        FakeSession(rate_and_big_json),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_local("192.168.1.20")],
+        password="pw",
+    )
+    with pytest.raises(StarPilotRateLimitError) as rl_exc:
+        await rl_client.async_get_device_state()
+    assert rl_exc.value.retry_after == 45.0
+
+    with pytest.raises(StarPilotError, match="safety limit"):
+        await rl_client.async_get_system_summary()
+
+    # Passwordless LAN 401 -> /api/auth/session HTTP 500 is connection error, not permanent auth error
+    def lan_session_500(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if url.endswith("/api/auth/session"):
+            return FakeResponse(500)
+        return FakeResponse(401)
+
+    lan_500 = StarPilotGalaxyClient(
+        FakeSession(lan_session_500),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_local("192.168.1.20")],
+        password="",
+    )
+    with pytest.raises(StarPilotConnectionError):
+        await lan_500.async_get_device_state()
+
+    # Primary & fallback pointing to different cars raises StarPilotEndpointMismatchError
+    other_slug = "ZzYyXxWw98765432"
+
+    def mismatch_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if url.endswith("/api/auth/login"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if method == "GET" and url == f"https://galaxy.firestar.link/{other_slug}":
+            return FakeResponse(200, content_type="text/html", cookies={"galaxy_login_device": other_slug})
+        if url == "https://galaxy.firestar.link/_gateway/devices/auth":
+            return FakeResponse(302, cookies={"galaxy_session": "remote"})
+        if url.endswith("/api/galaxy/device-name"):
+            return FakeResponse(200, json_data=DEVICE_NAME_RESPONSE)
+        if url.startswith("http://galaxy.local:8082/api/galaxy/status"):
+            return FakeResponse(200, json_data=GALAXY_STATUS_RESPONSE)
+        if url.endswith("/api/galaxy/status"):
+            return FakeResponse(
+                200,
+                json_data={"url": f"https://galaxy.firestar.link/{other_slug}"},
+            )
+        return FakeResponse(200, json_data={})
+
+    mismatch_client = StarPilotGalaxyClient(
+        FakeSession(mismatch_handler),  # type: ignore[arg-type]
+        [
+            GalaxyEndpoint.from_local("galaxy.local", 8082),
+            GalaxyEndpoint.from_firestar(other_slug),
+        ],
+        password="pw",
+    )
+    with pytest.raises(StarPilotEndpointMismatchError):
+        await mismatch_client.async_validate_connection(validate_fallback=True)

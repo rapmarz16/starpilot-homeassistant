@@ -1,6 +1,6 @@
 send_destination:
   name: Send navigation destination
-  description: Push a destination to StarPilot navigation using a Home Assistant zone, an address/place search query, or explicit coordinates.
+  description: Push a destination to StarPilot navigation using one source — a Home Assistant zone, an address/place search query (OpenStreetMap Nominatim, © OpenStreetMap contributors), or explicit coordinates.
   fields:
     device_id:
       name: StarPilot device
@@ -8,7 +8,8 @@ send_destination:
       required: false
       selector:
         device:
-          integration: starpilot
+          filter:
+            - integration: starpilot
     zone:
       name: Home Assistant zone
       description: Optional Home Assistant zone (automatically fills destination name, latitude, and longitude).
@@ -16,24 +17,25 @@ send_destination:
       example: "zone.home"
       selector:
         entity:
-          domain: zone
+          filter:
+            - domain: zone
     query:
       name: Address or place search
-      description: Street address or place name looked up via OpenStreetMap near your car/home (e.g. "Costco" or "123 Main St, Toronto").
+      description: Street address or place name looked up via your configured Nominatim geocoder (e.g. "City Hall" or "123 Main St, Springfield").
       required: false
-      example: "Toronto Pearson Airport"
+      example: "123 Main St, Springfield"
       selector:
         text:
     name:
       name: Destination name
-      description: Display name for the destination (optional when using zone or query).
+      description: Display name for the destination (optional when using zone or query; required with explicit coordinates).
       required: false
       example: "Work"
       selector:
         text:
     latitude:
       name: Latitude
-      description: Destination latitude in decimal degrees (-90 to 90; required if no zone is selected).
+      description: Destination latitude in decimal degrees (-90 to 90; required if neither zone nor query is provided).
       required: false
       example: 37.7749
       selector:
@@ -44,7 +46,7 @@ send_destination:
           mode: box
     longitude:
       name: Longitude
-      description: Destination longitude in decimal degrees (-180 to 180; required if no zone is selected).
+      description: Destination longitude in decimal degrees (-180 to 180; required if neither zone nor query is provided).
       required: false
       example: -122.4194
       selector:
@@ -57,7 +59,7 @@ send_destination:
       name: Street address
       description: Optional formatted street address.
       required: false
-      example: "123 Main St, San Francisco, CA"
+      example: "123 Main St, Springfield"
       selector:
         text:
 
@@ -71,11 +73,12 @@ clear_destination:
       required: false
       selector:
         device:
-          integration: starpilot
+          filter:
+            - integration: starpilot
 
 check_updates:
   name: Check for software updates
-  description: Ask StarPilot's updater to check for updates while safely parked.
+  description: Ask StarPilot's updater to check for available software updates while the device is online.
   fields:
     device_id:
       name: StarPilot device
@@ -83,7 +86,8 @@ check_updates:
       required: false
       selector:
         device:
-          integration: starpilot
+          filter:
+            - integration: starpilot
 
 refresh:
   name: Refresh StarPilot data
@@ -95,11 +99,12 @@ refresh:
       required: false
       selector:
         device:
-          integration: starpilot
+          filter:
+            - integration: starpilot
 
 capture_snapshot:
   name: Capture parked camera snapshot
-  description: Explicitly capture one fresh parked snapshot from a StarPilot camera (rate-limited and blocked when driving or at low 12V battery).
+  description: Explicitly capture one fresh parked snapshot from an enabled StarPilot camera (rate-limited and blocked when driving, stale voltage, or low 12V battery).
   fields:
     device_id:
       name: StarPilot device
@@ -107,10 +112,11 @@ capture_snapshot:
       required: false
       selector:
         device:
-          integration: starpilot
+          filter:
+            - integration: starpilot
     camera:
       name: Camera
-      description: Which comma camera to capture.
+      description: Which comma camera to capture (narrow and cabin must be enabled in Home Assistant first).
       required: false
       default: wide
       selector:
@@ -122,4 +128,4 @@ capture_snapshot:
 
 rebuild_dashboard:
   name: Rebuild StarPilot dashboard
-  description: Reset and regenerate the editable built-in StarPilot sidebar dashboard from all currently configured StarPilot cars (overwrites any manual layout edits on that dashboard).
+  description: Admin-only action that resets and regenerates the editable built-in StarPilot sidebar dashboard from all configured StarPilot cars with sidebar dashboard enabled (overwrites manual layout edits on that dashboard).

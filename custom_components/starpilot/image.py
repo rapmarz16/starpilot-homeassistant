@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import UTC, datetime
 import logging
+import math
 from typing import Any
 
 from homeassistant.components.image import ImageEntity
@@ -16,6 +18,15 @@ from .coordinator import StarPilotData, StarPilotDataUpdateCoordinator
 from .entity import StarPilotEntity
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _safe_ts_ms(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    fval = float(raw)
+    if not math.isfinite(fval) or fval <= 0 or fval >= 4_102_444_800_000.0:
+        return 0
+    return int(fval)
 
 
 def _latest_event_with_image(
@@ -40,15 +51,19 @@ def _latest_event_with_image(
             valid_id, valid_cam = validate_sentry_image_params(eid, str(imgs[0]))
         except ValueError:
             continue
-        ts_raw = e.get("systemTimeMs")
-        ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) and ts_raw > 0 else 0
+        ts_ms = _safe_ts_ms(e.get("systemTimeMs"))
         candidates.append((ts_ms, valid_id, valid_cam))
 
     if not candidates:
         return None
 
     ts_ms, event_id, camera = max(candidates, key=lambda item: item[0])
-    ts = datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc) if ts_ms > 0 else None
+    ts: datetime | None = None
+    if ts_ms > 0:
+        try:
+            ts = datetime.fromtimestamp(ts_ms / 1000.0, UTC)
+        except (OSError, OverflowError, ValueError):
+            ts = None
     return event_id, camera, ts
 
 
@@ -58,7 +73,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the StarPilot Sentry photo image entity."""
-    async_add_entities([StarPilotLatestSentryImage(hass, entry.runtime_data)])
+    coordinator = entry.runtime_data
+    entity = StarPilotLatestSentryImage(hass, coordinator)
+    coordinator.sentry_image = entity
+    async_add_entities([entity])
 
 
 class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
@@ -77,6 +95,7 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
         self._cached_key: tuple[str, str] | None = None
         self._cached_bytes: bytes | None = None
         self._image_ts: datetime | None = None
+        self._fetch_lock = asyncio.Lock()
 
     @property
     def image_last_updated(self) -> datetime | None:
@@ -94,10 +113,31 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
             return {}
         return {"event_id": latest[0], "camera": latest[1]}
 
-    async def async_image(self) -> bytes | None:
-        """Fetch latest Sentry photo on demand and cache valid JPEG bytes."""
+    async def async_prefetch_latest(self) -> None:
+        """Pre-warm the newest Sentry JPEG while online so it stays viewable after going offline."""
         latest = _latest_event_with_image(self.coordinator.data)
         if latest is None:
+            return
+        if self._cached_key == (latest[0], latest[1]) and self._cached_bytes is not None:
+            return
+        await self.async_image()
+
+    async def async_image(self) -> bytes | None:
+        """Fetch latest Sentry photo and cache valid JPEG bytes paired strictly to event_id."""
+        latest = _latest_event_with_image(self.coordinator.data)
+        if latest is None:
+            # If online and events list was explicitly cleared, do not serve stale bytes.
+            data = self.coordinator.data
+            if (
+                data is not None
+                and data.online
+                and isinstance(data.sentry_events, dict)
+                and "events" in data.sentry_events
+            ):
+                self._cached_key = None
+                self._cached_bytes = None
+                self._image_ts = None
+                return None
             return self._cached_bytes
 
         event_id, camera, ts = latest
@@ -106,17 +146,23 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
             return self._cached_bytes
 
         if not (self.coordinator.data and self.coordinator.data.online):
-            return self._cached_bytes
+            # Never serve a previous event's photo under a newer event_id.
+            return None
 
-        try:
-            image_bytes = await self.coordinator.client.async_get_sentry_image(
-                event_id, camera
-            )
-        except (StarPilotError, ValueError) as err:
-            _LOGGER.debug("Unable to fetch Sentry image %s/%s: %s", event_id, camera, err)
-            return self._cached_bytes
+        async with self._fetch_lock:
+            if self._cached_key == key and self._cached_bytes is not None:
+                return self._cached_bytes
+            try:
+                image_bytes = await self.coordinator.client.async_get_sentry_image(
+                    event_id, camera
+                )
+            except (StarPilotError, ValueError) as err:
+                _LOGGER.debug(
+                    "Unable to fetch Sentry image %s/%s: %s", event_id, camera, err
+                )
+                return None
 
-        self._cached_key = key
-        self._cached_bytes = image_bytes
-        self._image_ts = ts
-        return self._cached_bytes
+            self._cached_key = key
+            self._cached_bytes = image_bytes
+            self._image_ts = ts
+            return self._cached_bytes

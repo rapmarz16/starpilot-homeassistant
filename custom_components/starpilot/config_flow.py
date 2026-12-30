@@ -36,7 +36,10 @@ from .api import (
     GalaxyEndpoint,
     StarPilotAuthError,
     StarPilotConnectionError,
+    StarPilotEndpointMismatchError,
+    StarPilotError,
     StarPilotGalaxyClient,
+    normalize_firestar_slug,
 )
 from .const import (
     CONF_ACTIVE_SCAN_INTERVAL,
@@ -48,6 +51,8 @@ from .const import (
     CONF_FALLBACK_MODE,
     CONF_FALLBACK_PORT,
     CONF_FIRESTAR_URL,
+    CONF_GEOCODER_PROXIMITY_BIAS,
+    CONF_GEOCODER_URL,
     CONF_HEAVY_SCAN_INTERVAL,
     CONF_HOST,
     CONF_LOW_VOLTAGE_THRESHOLD,
@@ -63,6 +68,8 @@ from .const import (
     DEFAULT_ACTIVE_SCAN_INTERVAL,
     DEFAULT_ENABLE_SENTRY_POLLING,
     DEFAULT_FIRESTAR_URL,
+    DEFAULT_GEOCODER_PROXIMITY_BIAS,
+    DEFAULT_GEOCODER_URL,
     DEFAULT_HEAVY_SCAN_INTERVAL,
     DEFAULT_LOCAL_HOST,
     DEFAULT_LOCAL_PORT,
@@ -78,6 +85,7 @@ from .const import (
     PARKED_MODE_NORMAL,
     PARKED_MODE_PAUSE,
 )
+from .geocoding import validate_geocoder_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -145,6 +153,53 @@ def _fallback_selector(exclude_mode: str) -> SelectSelector:
     )
 
 
+def _prune_unused_endpoint_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """Return entry data stripped of stale primary/fallback keys after mode changes."""
+    cleaned = dict(data)
+    mode = cleaned.get(CONF_CONNECTION_MODE)
+    if mode == CONN_FIRESTAR:
+        cleaned.pop(CONF_HOST, None)
+        cleaned.pop(CONF_PORT, None)
+    else:
+        cleaned.pop(CONF_FIRESTAR_URL, None)
+
+    fb_mode = cleaned.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
+    if fb_mode == mode:
+        fb_mode = FALLBACK_NONE
+        cleaned[CONF_FALLBACK_MODE] = FALLBACK_NONE
+
+    if fb_mode == FALLBACK_NONE:
+        cleaned.pop(CONF_FALLBACK_FIRESTAR_URL, None)
+        cleaned.pop(CONF_FALLBACK_HOST, None)
+        cleaned.pop(CONF_FALLBACK_PORT, None)
+    elif fb_mode == CONN_FIRESTAR:
+        cleaned.pop(CONF_FALLBACK_HOST, None)
+        cleaned.pop(CONF_FALLBACK_PORT, None)
+    else:
+        cleaned.pop(CONF_FALLBACK_FIRESTAR_URL, None)
+    return cleaned
+
+
+def _entry_firestar_slugs(entry: ConfigEntry) -> set[str]:
+    """Return any Firestar slugs referenced by an existing config entry."""
+    slugs: set[str] = set()
+    uid = getattr(entry, "unique_id", None)
+    if isinstance(uid, str) and uid.startswith("starpilot_"):
+        candidate = uid.removeprefix("starpilot_")
+        try:
+            slugs.add(normalize_firestar_slug(candidate))
+        except ValueError:
+            pass
+    for key in (CONF_FIRESTAR_URL, CONF_FALLBACK_FIRESTAR_URL):
+        raw = entry.data.get(key)
+        if isinstance(raw, str) and raw:
+            try:
+                slugs.add(normalize_firestar_slug(raw))
+            except ValueError:
+                pass
+    return slugs
+
+
 class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for StarPilot."""
 
@@ -164,12 +219,22 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
     def _entry_with_unique_id_exists(
         self, unique_id: str, *, exclude_entry_id: str | None = None
     ) -> bool:
-        """Return True if another config entry already owns unique_id."""
+        """Return True if another config entry already owns unique_id or its Firestar slug."""
         entries_fn = getattr(self.hass.config_entries, "async_entries", None)
         if not callable(entries_fn):
             return False
+        target_slug: str | None = None
+        if unique_id.startswith("starpilot_"):
+            try:
+                target_slug = normalize_firestar_slug(unique_id.removeprefix("starpilot_"))
+            except ValueError:
+                target_slug = None
         for entry in entries_fn(DOMAIN):
-            if entry.entry_id != exclude_entry_id and entry.unique_id == unique_id:
+            if entry.entry_id == exclude_entry_id:
+                continue
+            if entry.unique_id == unique_id:
+                return True
+            if target_slug and target_slug in _entry_firestar_slugs(entry):
                 return True
         return False
 
@@ -210,8 +275,11 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             mode = user_input[CONF_CONNECTION_MODE]
             if self._reconfigure_entry is not None:
-                # Preserve existing defaults during reconfigure instead of wiping them.
+                # Preserve existing defaults during reconfigure instead of wiping them,
+                # but reset fallback if it collides with the newly selected primary mode.
                 self._pending_data[CONF_CONNECTION_MODE] = mode
+                if self._pending_data.get(CONF_FALLBACK_MODE) == mode:
+                    self._pending_data[CONF_FALLBACK_MODE] = FALLBACK_NONE
             else:
                 self._pending_data = {CONF_CONNECTION_MODE: mode}
             if mode == CONN_FIRESTAR:
@@ -366,6 +434,8 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
         fb_mode = self._pending_data.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
 
         if user_input is not None:
+            if CONF_PASSWORD in user_input:
+                self._pending_data[CONF_PASSWORD] = user_input[CONF_PASSWORD]
             try:
                 if fb_mode == CONN_FIRESTAR:
                     self._pending_data[CONF_FALLBACK_FIRESTAR_URL] = user_input[
@@ -439,24 +509,43 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
         """Ask user for updated password / Firestar Link URL."""
         errors: dict[str, str] = {}
         assert self._reauth_entry is not None
-        is_firestar = self._pending_data.get(CONF_CONNECTION_MODE) == CONN_FIRESTAR
+        is_primary_firestar = self._pending_data.get(CONF_CONNECTION_MODE) == CONN_FIRESTAR
+        is_fallback_firestar = self._pending_data.get(CONF_FALLBACK_MODE) == CONN_FIRESTAR
 
         if user_input is not None:
             updated = dict(self._pending_data)
             updated[CONF_PASSWORD] = user_input[CONF_PASSWORD]
-            if is_firestar and CONF_FIRESTAR_URL in user_input:
+            if is_primary_firestar and CONF_FIRESTAR_URL in user_input:
                 try:
                     ep = GalaxyEndpoint.from_firestar(user_input[CONF_FIRESTAR_URL])
                     updated[CONF_FIRESTAR_URL] = ep.base_url
                 except ValueError:
                     errors[CONF_FIRESTAR_URL] = "invalid_firestar_url"
+            if is_fallback_firestar and CONF_FALLBACK_FIRESTAR_URL in user_input:
+                try:
+                    fb_ep = GalaxyEndpoint.from_firestar(
+                        user_input[CONF_FALLBACK_FIRESTAR_URL]
+                    )
+                    updated[CONF_FALLBACK_FIRESTAR_URL] = fb_ep.base_url
+                except ValueError:
+                    errors[CONF_FALLBACK_FIRESTAR_URL] = "invalid_firestar_url"
 
             if not errors:
+                has_fallback = updated.get(CONF_FALLBACK_MODE, FALLBACK_NONE) != FALLBACK_NONE
                 try:
-                    info = await self._async_probe(updated)
+                    info = await self._async_probe(
+                        updated, validate_fallback=has_fallback
+                    )
                 except StarPilotAuthError:
                     errors["base"] = "invalid_auth"
-                except StarPilotConnectionError:
+                except StarPilotEndpointMismatchError:
+                    errors["base"] = "endpoint_mismatch"
+                except StarPilotConnectionError as err:
+                    if "Fallback endpoint" in str(err):
+                        errors["base"] = "fallback_cannot_connect"
+                    else:
+                        errors["base"] = "cannot_connect"
+                except StarPilotError:
                     errors["base"] = "cannot_connect"
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception("Unexpected error during StarPilot reauth")
@@ -470,16 +559,26 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                         errors["base"] = "already_configured"
                     else:
                         return self.async_update_reload_and_abort(
-                            self._reauth_entry, data=updated
+                            self._reauth_entry,
+                            data=_prune_unused_endpoint_keys(updated),
                         )
 
         fields: dict[Any, Any] = {}
-        if is_firestar:
+        if is_primary_firestar:
             fields[
                 vol.Required(
                     CONF_FIRESTAR_URL,
                     default=self._pending_data.get(
                         CONF_FIRESTAR_URL, DEFAULT_FIRESTAR_URL
+                    ),
+                )
+            ] = TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
+        if is_fallback_firestar:
+            fields[
+                vol.Required(
+                    CONF_FALLBACK_FIRESTAR_URL,
+                    default=self._pending_data.get(
+                        CONF_FALLBACK_FIRESTAR_URL, DEFAULT_FIRESTAR_URL
                     ),
                 )
             ] = TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
@@ -520,11 +619,15 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         except StarPilotAuthError:
             errors["base"] = "invalid_auth"
+        except StarPilotEndpointMismatchError:
+            errors["base"] = "endpoint_mismatch"
         except StarPilotConnectionError as err:
             if "Fallback endpoint" in str(err):
                 errors["base"] = "fallback_cannot_connect"
             else:
                 errors["base"] = "cannot_connect"
+        except StarPilotError:
+            errors["base"] = "cannot_connect"
         except ValueError:
             errors["base"] = "invalid_host"
         except Exception:  # noqa: BLE001
@@ -560,6 +663,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
 
         device_name = info.get("device_name") or DEFAULT_NAME
         self._pending_data[CONF_DEVICE_NAME] = device_name
+        clean_data = _prune_unused_endpoint_keys(self._pending_data)
 
         if self._reconfigure_entry is not None:
             if self._entry_with_unique_id_exists(
@@ -570,12 +674,14 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_update_reload_and_abort(
                 self._reconfigure_entry,
                 title=device_name,
-                data=self._pending_data,
+                data=clean_data,
             )
 
+        if self._entry_with_unique_id_exists(info["unique_id"]):
+            return self.async_abort(reason="already_configured")
         await self.async_set_unique_id(info["unique_id"])
         self._abort_if_unique_id_configured()
-        return self.async_create_entry(title=device_name, data=self._pending_data)
+        return self.async_create_entry(title=device_name, data=clean_data)
 
     def _firestar_schema(self) -> vol.Schema:
         # Pre-fill https://galaxy.firestar.link/ and use TEXT input so pasting a bare slug also works.
@@ -649,36 +755,44 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _fallback_schema(self) -> vol.Schema:
         fb_mode = self._pending_data.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
+        needs_password = fb_mode in (CONN_FIRESTAR, CONN_TAILSCALE) and not self._pending_data.get(
+            CONF_PASSWORD
+        )
+        fields: dict[Any, Any] = {}
         if fb_mode == CONN_FIRESTAR:
-            return vol.Schema(
-                {
-                    vol.Required(
-                        CONF_FALLBACK_FIRESTAR_URL,
-                        default=self._pending_data.get(
-                            CONF_FALLBACK_FIRESTAR_URL, DEFAULT_FIRESTAR_URL
-                        ),
-                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
-                }
-            )
-        default_host = DEFAULT_LOCAL_HOST if fb_mode == CONN_LOCAL else ""
-        return vol.Schema(
-            {
+            fields[
+                vol.Required(
+                    CONF_FALLBACK_FIRESTAR_URL,
+                    default=self._pending_data.get(
+                        CONF_FALLBACK_FIRESTAR_URL, DEFAULT_FIRESTAR_URL
+                    ),
+                )
+            ] = TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
+        else:
+            default_host = DEFAULT_LOCAL_HOST if fb_mode == CONN_LOCAL else ""
+            fields[
                 vol.Required(
                     CONF_FALLBACK_HOST,
                     default=self._pending_data.get(CONF_FALLBACK_HOST, default_host),
-                ): TextSelector(),
+                )
+            ] = TextSelector()
+            fields[
                 vol.Required(
                     CONF_FALLBACK_PORT,
                     default=int(
                         self._pending_data.get(CONF_FALLBACK_PORT, DEFAULT_LOCAL_PORT)
                     ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1, max=65535, step=1, mode=NumberSelectorMode.BOX
-                    )
-                ),
-            }
-        )
+                )
+            ] = NumberSelector(
+                NumberSelectorConfig(
+                    min=1, max=65535, step=1, mode=NumberSelectorMode.BOX
+                )
+            )
+        if needs_password:
+            fields[vol.Required(CONF_PASSWORD)] = TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            )
+        return vol.Schema(fields)
 
 
 class StarPilotOptionsFlow(OptionsFlowWithReload):
@@ -687,9 +801,19 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage polling intervals and 12V battery protection settings."""
+        """Manage polling intervals, 12V battery protection, and geocoding settings."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            cleaned = dict(user_input)
+            if CONF_GEOCODER_URL in cleaned:
+                try:
+                    cleaned[CONF_GEOCODER_URL] = validate_geocoder_url(
+                        str(cleaned[CONF_GEOCODER_URL] or "")
+                    )
+                except ValueError:
+                    errors[CONF_GEOCODER_URL] = "invalid_geocoder_url"
+            if not errors:
+                return self.async_create_entry(title="", data=cleaned)
 
         opts = self.config_entry.options
         schema = vol.Schema(
@@ -812,6 +936,21 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
                         )
                     ),
                 ): BooleanSelector(),
+                vol.Optional(
+                    CONF_GEOCODER_URL,
+                    default=str(opts.get(CONF_GEOCODER_URL, DEFAULT_GEOCODER_URL)),
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
+                vol.Required(
+                    CONF_GEOCODER_PROXIMITY_BIAS,
+                    default=bool(
+                        opts.get(
+                            CONF_GEOCODER_PROXIMITY_BIAS,
+                            DEFAULT_GEOCODER_PROXIMITY_BIAS,
+                        )
+                    ),
+                ): BooleanSelector(),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors
+        )

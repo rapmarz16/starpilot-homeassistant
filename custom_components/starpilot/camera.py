@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import logging
 import time
 from typing import Any
@@ -96,11 +96,17 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
         return False
 
     @property
+    def has_cached_image(self) -> bool:
+        """Return True when a captured parked snapshot is currently cached in memory."""
+        return self._last_image is not None
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose last capture time and any parked/battery status notice."""
         attrs: dict[str, Any] = {
             "camera": self.entity_description.camera_id,
             "on_demand_only": True,
+            "has_cached_image": self.has_cached_image,
         }
         if self._last_captured is not None:
             attrs["last_captured"] = self._last_captured.isoformat()
@@ -148,12 +154,17 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
             now = time.monotonic()
             if (
                 not force
-                and self._last_image is not None
                 and self._last_capture_mono > 0
                 and (now - self._last_capture_mono) < CAMERA_CAPTURE_COOLDOWN
             ):
-                return self._last_image
+                if self._last_image is not None:
+                    return self._last_image
+                raise HomeAssistantError(
+                    "Camera snapshot cooldown is active; wait a minute before retrying"
+                )
 
+            # Record attempt timestamp before waking camera so failed attempts also obey cooldown.
+            self._last_capture_mono = now
             try:
                 image_bytes = await self.coordinator.client.async_capture_camera_snapshot(
                     self.entity_description.camera_id
@@ -169,8 +180,12 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
                 raise HomeAssistantError(f"Camera snapshot failed: {err}") from err
 
             self._last_image = image_bytes
-            self._last_captured = datetime.now(timezone.utc)
+            self._last_captured = datetime.now(UTC)
             self._last_capture_mono = time.monotonic()
             self._last_error = None
             self._safe_write_state()
+            if self.coordinator.data is not None and hasattr(
+                self.coordinator, "async_set_updated_data"
+            ):
+                self.coordinator.async_set_updated_data(self.coordinator.data)
             return self._last_image
