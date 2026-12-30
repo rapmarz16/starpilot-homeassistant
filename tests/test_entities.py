@@ -171,9 +171,21 @@ async def test_update_entity_parked_and_finalized_guards() -> None:
     with pytest.raises(HomeAssistantError, match="parked"):
         await sw.async_install(version=None, backup=False)
 
-    # Not finalized hides INSTALL feature
+    # Not finalized but targetChangeFound still allows download-and-update via "update"
     coord.data.vehicle_state = STATE_PARKED
     coord.data.software_status["updater"]["finalizedUpdateReady"] = False
+    assert UpdateEntityFeature.INSTALL in sw.supported_features
+    await sw.async_install(version=None, backup=False)
+    coord.client.async_software_action.assert_awaited_with("update", branch="release")
+
+    # Dedicated Check and update button runs "update" while parked
+    upd_btn = StarPilotButton(coord, next(d for d in BUTTON_DESCRIPTIONS if d.key == "check_and_update"))  # type: ignore[arg-type]
+    assert upd_btn.available is True
+    await upd_btn.async_press()
+    coord.client.async_software_action.assert_awaited_with("update", branch="release")
+
+    # Neither ready nor found hides INSTALL feature on Update entity
+    coord.data.software_status["updater"]["targetChangeFound"] = False
     assert UpdateEntityFeature.INSTALL not in sw.supported_features
 
 

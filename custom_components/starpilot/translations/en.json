@@ -100,6 +100,7 @@
     "button": {
       "refresh": { "name": "Refresh now" },
       "check_updates": { "name": "Check for updates" },
+      "check_and_update": { "name": "Check and update" },
       "clear_destination": { "name": "Clear navigation destination" },
       "capture_wide_snapshot": { "name": "Capture parked wide snapshot" }
     },

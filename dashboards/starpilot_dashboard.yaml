@@ -70,6 +70,7 @@ views:
               - entity: update.starpilot_starpilot_software
               - entity: update.starpilot_agnos_os
               - entity: button.starpilot_check_for_updates
+              - entity: button.starpilot_check_and_update
 
           - type: entities
             title: Sentry Mode & Parked Snapshot

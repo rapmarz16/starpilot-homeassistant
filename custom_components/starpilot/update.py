@@ -51,11 +51,11 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
 
     @property
     def supported_features(self) -> UpdateEntityFeature:
-        """Offer INSTALL only when StarPilot has finalized an update ready to install."""
+        """Offer INSTALL when an update is ready or available on the target branch."""
         features = UpdateEntityFeature.PROGRESS
         data = self.coordinator.data
         updater = _subdict(data.software_status if data else None, "updater")
-        if updater.get("finalizedUpdateReady"):
+        if updater.get("finalizedUpdateReady") or updater.get("targetChangeFound"):
             features |= UpdateEntityFeature.INSTALL
         return features
 
@@ -147,19 +147,16 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
                 f"StarPilot updates require the vehicle to be parked (currently {data.vehicle_state})"
             )
         updater = _subdict(data.software_status, "updater")
-        if not updater.get("finalizedUpdateReady"):
-            raise HomeAssistantError(
-                "Update is not finalized for install yet; wait for download or press Check for updates"
-            )
         installed = _subdict(data.software_status, "installed")
         branch = updater.get("targetBranch") or installed.get("branch")
         if not branch:
             raise HomeAssistantError(
                 "Target branch unknown; refresh while device is online first"
             )
+        action = "install" if updater.get("finalizedUpdateReady") else "update"
         try:
             await self.coordinator.client.async_software_action(
-                "install", branch=str(branch)
+                action, branch=str(branch)
             )
         except StarPilotError as err:
             raise HomeAssistantError(f"Failed to start StarPilot update: {err}") from err

@@ -38,6 +38,30 @@ async def _press_check_updates(coordinator: StarPilotDataUpdateCoordinator) -> N
     await coordinator.async_refresh_software()
 
 
+async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -> None:
+    data = coordinator.data
+    if data is None or not data.online:
+        raise HomeAssistantError("StarPilot device is offline")
+    if data.vehicle_state != STATE_PARKED:
+        raise HomeAssistantError(
+            f"StarPilot updates require the vehicle to be parked (currently {data.vehicle_state})"
+        )
+    sw = data.software_status if isinstance(data.software_status, dict) else {}
+    updater = sw.get("updater") if isinstance(sw.get("updater"), dict) else {}
+    installed = sw.get("installed") if isinstance(sw.get("installed"), dict) else {}
+    branch = updater.get("targetBranch") or installed.get("branch")
+    if not branch:
+        raise HomeAssistantError(
+            "Target branch unknown; press Refresh now while device is online first"
+        )
+    action = "install" if updater.get("finalizedUpdateReady") else "update"
+    try:
+        await coordinator.client.async_software_action(action, branch=str(branch))
+    except StarPilotError as err:
+        raise HomeAssistantError(f"Unable to update StarPilot: {err}") from err
+    await coordinator.async_refresh_software()
+
+
 async def _press_clear_destination(coordinator: StarPilotDataUpdateCoordinator) -> None:
     try:
         await coordinator.client.async_clear_navigation_destination()
@@ -72,6 +96,14 @@ BUTTON_DESCRIPTIONS: tuple[StarPilotButtonDescription, ...] = (
         icon="mdi:update",
         press_fn=_press_check_updates,
         requires_online=True,
+    ),
+    StarPilotButtonDescription(
+        key="check_and_update",
+        translation_key="check_and_update",
+        icon="mdi:cloud-download",
+        press_fn=_press_check_and_update,
+        requires_online=True,
+        requires_parked=True,
     ),
     StarPilotButtonDescription(
         key="clear_destination",
