@@ -361,7 +361,9 @@ def test_manifests_hassfest_strings_blueprints_and_dashboard_valid() -> None:
 
     # Companion StarPilot Galaxy theme parses cleanly and includes dark & light modes
     theme = yaml.safe_load(
-        (REPO_ROOT / "themes" / "starpilot_galaxy.yaml").read_text(encoding="utf-8")
+        (REPO_ROOT / "examples" / "themes" / "starpilot_galaxy.yaml").read_text(
+            encoding="utf-8"
+        )
     )
     assert "StarPilot Galaxy" in theme
     assert set(theme["StarPilot Galaxy"]["modes"].keys()) == {"dark", "light"}

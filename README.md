@@ -109,7 +109,7 @@ Open **Configure** on your StarPilot integration entry to customize:
 - **Built-in Editable Sidebar Dashboard & Theme (Automatic)**: Enabled by default—open **StarPilot** in your Home Assistant sidebar right after setup! Uses the auto-registered **StarPilot Galaxy**-inspired theme (`#070712` / `#9d72ff` / `#4de8e8` / `#5ce8d9`) and saves as a native Home Assistant Storage Dashboard so you can edit cards freely and keep your customizations across HACS updates. Admins can run **`starpilot.rebuild_dashboard`** anytime to regenerate it from the latest default template or after adding another car, or hide it in **Configure**.
 - **Optional Editable YAML Copies**:
   - Sample Dashboard: [`dashboards/starpilot_dashboard.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/dashboards/starpilot_dashboard.yaml)
-  - Companion Theme: [`themes/starpilot_galaxy.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/themes/starpilot_galaxy.yaml)
+  - Companion Theme: [`examples/themes/starpilot_galaxy.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/examples/themes/starpilot_galaxy.yaml)
 - **Automation Blueprints** (import via URL or copy into `/config/blueprints/automation/starpilot/`):
   - [`post_drive_summary.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/post_drive_summary.yaml)
   - [`sentry_alarm_alert.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/sentry_alarm_alert.yaml)
