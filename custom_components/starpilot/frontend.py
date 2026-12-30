@@ -253,6 +253,27 @@ def _compact(items: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
     return [item for item in items if item is not None]
 
 
+def _conditional_not_unknown(
+    entity_id: str | None, card: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Wrap a card in a HA conditional card so it hides when an entity is unknown/unavailable."""
+    if not entity_id or card is None:
+        return None
+    inner = dict(card)
+    grid_options = inner.pop("grid_options", None)
+    wrapper: dict[str, Any] = {
+        "type": "conditional",
+        "conditions": [
+            {"condition": "state", "entity": entity_id, "state_not": "unknown"},
+            {"condition": "state", "entity": entity_id, "state_not": "unavailable"},
+        ],
+        "card": inner,
+    }
+    if grid_options is not None:
+        wrapper["grid_options"] = grid_options
+    return wrapper
+
+
 def build_car_view(
     hass: HomeAssistant,
     coordinator: Any,
@@ -282,11 +303,10 @@ def build_car_view(
         ]
     )
 
-    # Dynamic hero banner referencing the car's exact entity IDs
-    hero_lines = [f'## <ha-icon icon="mdi:star-four-points"></ha-icon> {car_name}']
-    status_parts: list[str] = []
+    # Full-width top StarPilot Galaxy command banner (keeps all 3 columns aligned underneath)
+    hero_parts: list[str] = []
     if state_id := e.get("sensor_vehicle_state"):
-        status_parts.append(f"**Status:** {{{{ states('{state_id}') | title }}}}")
+        hero_parts.append(f"**Status:** {{{{ states('{state_id}') | title }}}}")
     if online_id := e.get("binary_online"):
         conn_id = e.get("sensor_active_connection")
         conn_tpl = (
@@ -294,32 +314,38 @@ def build_car_view(
             if conn_id
             else ""
         )
-        status_parts.append(
+        hero_parts.append(
             f"**Link:** {{{{ 'Online' if is_state('{online_id}', 'on') else 'Offline' }}}}{conn_tpl}"
         )
-    if status_parts:
-        hero_lines.append(" · ".join(status_parts))
-
-    meta_parts: list[str] = []
     if branch_id := e.get("sensor_software_branch"):
-        meta_parts.append(f"**Branch:** `{{{{ states('{branch_id}') }}}}`")
+        hero_parts.append(f"**Branch:** `{{{{ states('{branch_id}') }}}}`")
     if updater_id := e.get("sensor_updater_status"):
-        meta_parts.append(
+        hero_parts.append(
             f"**Updater:** {{{{ states('{updater_id}') | replace('_', ' ') | title }}}}"
         )
     if model_id := e.get("sensor_active_model"):
-        meta_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
-    if meta_parts:
-        hero_lines.append(" · ".join(meta_parts))
+        hero_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
 
-    # Section 1: Vehicle Command Deck & Navigation
-    sec_vehicle_cards = _compact(
-        [
+    hero_content = f'## <ha-icon icon="mdi:star-four-points"></ha-icon> {car_name}'
+    if hero_parts:
+        hero_content += "\n" + " · ".join(hero_parts)
+
+    hero_section: dict[str, Any] = {
+        "type": "grid",
+        "column_span": 3,
+        "cards": [
             {
                 "type": "markdown",
-                "grid_options": {"columns": 12},
-                "content": "\n\n".join(hero_lines),
-            },
+                "grid_options": {"columns": "full"},
+                "content": hero_content,
+            }
+        ],
+    }
+
+    # Section 1: Vehicle & Navigation (balanced height to match Col 2 & Col 3)
+    dest_id = e.get("sensor_navigation_destination")
+    sec_vehicle_cards = _compact(
+        [
             {
                 "type": "heading",
                 "heading": "Vehicle & Navigation",
@@ -330,15 +356,26 @@ def build_car_view(
             _tile(e.get("sensor_vehicle_state"), "Vehicle State", "#9d72ff"),
             _tile(e.get("sensor_active_model"), "Driving Model", "#9d72ff"),
             _tile(e.get("sensor_navigation_status"), "Navigation", "#4de8e8"),
-            _tile(e.get("sensor_navigation_destination"), "Destination", "#4de8e8", 12),
-            _tile(
-                e.get("button_refresh"), "Refresh Now", "#9d72ff", tap_toggle=True
+            _conditional_not_unknown(
+                dest_id,
+                _tile(dest_id, "Destination", "#4de8e8", 12),
             ),
             _tile(
-                e.get("button_clear_destination"),
-                "Clear Dest",
-                "#ff577b",
+                e.get("button_refresh"),
+                "Refresh Now",
+                "#9d72ff",
+                12,
                 tap_toggle=True,
+            ),
+            _conditional_not_unknown(
+                dest_id,
+                _tile(
+                    e.get("button_clear_destination"),
+                    "Clear Destination",
+                    "#ff577b",
+                    12,
+                    tap_toggle=True,
+                ),
             ),
             {
                 "type": "map",
@@ -504,7 +541,10 @@ def build_car_view(
         ]
     )
 
-    # Section 6: Sentry Mode & Cached Parked Snapshot (never uses camera_view: auto)
+    # Section 6: Sentry Mode & Cached Parked Snapshot (never uses camera_view: auto;
+    # hides empty photo cards until a Sentry event or explicit snapshot exists)
+    latest_sentry_id = e.get("sensor_latest_sentry_event")
+    capture_btn_id = e.get("button_capture_wide_snapshot")
     sec_sentry_cards = _compact(
         [
             {
@@ -514,38 +554,57 @@ def build_car_view(
                 "icon": "mdi:shield-car",
             },
             _tile(e.get("sensor_sentry_event_count"), "Sentry Events", "#9d72ff"),
-            _tile(e.get("sensor_latest_sentry_event"), "Latest Event", "#ffc878"),
+            _tile(latest_sentry_id, "Latest Event", "#ffc878"),
             _tile(e.get("switch_sentry_motion_alerts"), "Motion Alerts", "#9d72ff"),
             _tile(e.get("switch_sentry_battery_alerts"), "Battery Alerts", "#4de8e8"),
             _tile(
-                e.get("button_capture_wide_snapshot"),
+                capture_btn_id,
                 "Capture Wide Snapshot (Parked Only)",
                 "#9d72ff",
                 12,
                 tap_toggle=True,
             ),
-            {
-                "type": "picture-entity",
-                "title": "Latest Sentry Photo",
-                "entity": e["latest_sentry_photo"],
-                "show_name": True,
-                "show_state": False,
-                "grid_options": {"columns": 12},
-            }
-            if "latest_sentry_photo" in e
-            else None,
-            {
-                "type": "picture-entity",
-                "title": "Cached Parked Wide Snapshot",
-                "entity": e["camera_wide_snapshot"],
-                "show_name": True,
-                "show_state": False,
-                "grid_options": {"columns": 12},
-            }
-            if "camera_wide_snapshot" in e
-            else None,
+            _conditional_not_unknown(
+                latest_sentry_id,
+                {
+                    "type": "picture-entity",
+                    "title": "Latest Sentry Photo",
+                    "entity": e["latest_sentry_photo"],
+                    "show_name": True,
+                    "show_state": False,
+                    "grid_options": {"columns": 12},
+                }
+                if "latest_sentry_photo" in e
+                else None,
+            ),
+            _conditional_not_unknown(
+                capture_btn_id,
+                {
+                    "type": "picture-entity",
+                    "title": "Cached Parked Wide Snapshot",
+                    "entity": e["camera_wide_snapshot"],
+                    "show_name": True,
+                    "show_state": False,
+                    "grid_options": {"columns": 12},
+                }
+                if "camera_wide_snapshot" in e
+                else None,
+            ),
         ]
     )
+
+    sections = [hero_section] + [
+        {"type": "grid", "cards": cards}
+        for cards in (
+            sec_vehicle_cards,
+            sec_last_drive_cards,
+            sec_habits_cards,
+            sec_software_cards,
+            sec_hardware_cards,
+            sec_sentry_cards,
+        )
+        if cards
+    ]
 
     return {
         "title": car_name,
@@ -556,18 +615,7 @@ def build_car_view(
         "dense_section_placement": True,
         "theme": THEME_NAME,
         "badges": badges,
-        "sections": [
-            {"type": "grid", "cards": cards}
-            for cards in (
-                sec_vehicle_cards,
-                sec_last_drive_cards,
-                sec_habits_cards,
-                sec_software_cards,
-                sec_hardware_cards,
-                sec_sentry_cards,
-            )
-            if cards
-        ],
+        "sections": sections,
     }
 
 
@@ -789,6 +837,8 @@ def _async_register_dashboard(hass: HomeAssistant) -> None:
     except ImportError:
         return
 
+    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
+    was_registered = bool(state.get("panel_registered"))
     dashboards[DASHBOARD_URL_PATH] = StarPilotLovelaceDashboard(hass)
     frontend.async_register_built_in_panel(
         hass,
@@ -800,9 +850,9 @@ def _async_register_dashboard(hass: HomeAssistant) -> None:
         require_admin=False,
         update=True,
     )
-    state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
     state["panel_registered"] = True
-    _fire_lovelace_updated(hass)
+    if was_registered:
+        _fire_lovelace_updated(hass)
 
 
 def _async_remove_dashboard(hass: HomeAssistant) -> None:

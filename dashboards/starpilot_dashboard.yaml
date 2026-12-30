@@ -45,24 +45,29 @@ views:
 
     sections:
       # ========================================================================
-      # 1. VEHICLE COMMAND DECK & NAVIGATION
+      # TOP COMMAND BANNER (FULL WIDTH — ALIGNS ALL 3 COLUMNS UNDERNEATH)
       # ========================================================================
       - type: grid
+        column_span: 3
         cards:
           - type: markdown
             grid_options:
-              columns: 12
+              columns: full
             content: >
               ## <ha-icon icon="mdi:star-four-points"></ha-icon> StarPilot Galaxy
 
               **Status:** {{ states('sensor.starpilot_vehicle_state') | title }}
               · **Link:** {{ 'Online' if is_state('binary_sensor.starpilot_online', 'on') else 'Offline' }}
               ({{ states('sensor.starpilot_active_connection') | replace('_', ' ') | title }})
-
-              **Branch:** `{{ states('sensor.starpilot_software_branch') }}`
+              · **Branch:** `{{ states('sensor.starpilot_software_branch') }}`
               · **Updater:** {{ states('sensor.starpilot_updater_status') | replace('_', ' ') | title }}
               · **Model:** {{ states('sensor.starpilot_active_driving_model') }}
 
+      # ========================================================================
+      # 1. VEHICLE & NAVIGATION
+      # ========================================================================
+      - type: grid
+        cards:
           - type: heading
             heading: Vehicle & Navigation
             heading_style: title
@@ -96,12 +101,21 @@ views:
             grid_options:
               columns: 6
 
-          - type: tile
-            entity: sensor.starpilot_navigation_destination
-            name: Destination
-            color: "#4de8e8"
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.starpilot_navigation_destination
+                state_not: unknown
+              - condition: state
+                entity: sensor.starpilot_navigation_destination
+                state_not: unavailable
             grid_options:
               columns: 12
+            card:
+              type: tile
+              entity: sensor.starpilot_navigation_destination
+              name: Destination
+              color: "#4de8e8"
 
           - type: tile
             entity: button.starpilot_refresh_now
@@ -110,16 +124,25 @@ views:
             tap_action:
               action: toggle
             grid_options:
-              columns: 6
+              columns: 12
 
-          - type: tile
-            entity: button.starpilot_clear_navigation_destination
-            name: Clear Dest
-            color: "#ff577b"
-            tap_action:
-              action: toggle
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.starpilot_navigation_destination
+                state_not: unknown
+              - condition: state
+                entity: sensor.starpilot_navigation_destination
+                state_not: unavailable
             grid_options:
-              columns: 6
+              columns: 12
+            card:
+              type: tile
+              entity: button.starpilot_clear_navigation_destination
+              name: Clear Destination
+              color: "#ff577b"
+              tap_action:
+                action: toggle
 
           - type: map
             default_zoom: 14
@@ -508,19 +531,37 @@ views:
             grid_options:
               columns: 12
 
-          - type: picture-entity
-            title: Latest Sentry Photo
-            entity: image.starpilot_latest_sentry_photo
-            show_name: true
-            show_state: false
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.starpilot_latest_sentry_event
+                state_not: unknown
+              - condition: state
+                entity: sensor.starpilot_latest_sentry_event
+                state_not: unavailable
             grid_options:
               columns: 12
+            card:
+              type: picture-entity
+              title: Latest Sentry Photo
+              entity: image.starpilot_latest_sentry_photo
+              show_name: true
+              show_state: false
 
           # Displays the last explicitly captured snapshot only; never wakes the parked camera.
-          - type: picture-entity
-            title: Cached Parked Wide Snapshot
-            entity: camera.starpilot_wide_road_camera_cached_parked_snapshot
-            show_name: true
-            show_state: false
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: button.starpilot_capture_parked_wide_snapshot
+                state_not: unknown
+              - condition: state
+                entity: button.starpilot_capture_parked_wide_snapshot
+                state_not: unavailable
             grid_options:
               columns: 12
+            card:
+              type: picture-entity
+              title: Cached Parked Wide Snapshot
+              entity: camera.starpilot_wide_road_camera_cached_parked_snapshot
+              show_name: true
+              show_state: false

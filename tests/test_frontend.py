@@ -135,6 +135,8 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     assert len(cfg["views"]) == 2
     assert [v["title"] for v in cfg["views"]] == ["My Sedan", "Civic Touring"]
     assert [v["path"] for v in cfg["views"]] == ["my-sedan", "civic-touring"]
+    # Full-width top banner aligns all 3 columns cleanly underneath
+    assert cfg["views"][0]["sections"][0]["column_span"] == 3
 
     serialized = json.dumps(cfg)
     assert "binary_sensor.my_sedan_online" in serialized
@@ -144,6 +146,9 @@ async def test_auto_wired_dashboard_resolves_real_entities_and_multi_car_tabs() 
     assert "starpilot_online" not in serialized
     assert "camera_view" not in serialized
     assert "hotspot_temp" not in serialized  # disabled entity skipped cleanly
+    # Empty photo cards are conditionally hidden until a snapshot/event exists
+    sentry_cards = cfg["views"][0]["sections"][-1]["cards"]
+    assert all(c["type"] != "picture-entity" for c in sentry_cards)
 
     # Disabling show_sidebar_dashboard on all entries removes sidebar panel
     for coord in hass.data[DOMAIN].values():

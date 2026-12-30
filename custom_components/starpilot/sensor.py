@@ -39,6 +39,12 @@ def _dict(parent: Any, key: str) -> dict[str, Any]:
     return {}
 
 
+def _int_or_none(value: Any) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(round(value))
+    return None
+
+
 def _meters_to_km(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         return round(float(value) / 1000.0, 2)
@@ -244,8 +250,9 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         key="total_drives",
         translation_key="total_drives",
         state_class=SensorStateClass.TOTAL_INCREASING,
+        suggested_display_precision=0,
         icon="mdi:counter",
-        value_fn=lambda d: _dict(d.drive_stats, "totals").get("drives"),
+        value_fn=lambda d: _int_or_none(_dict(d.drive_stats, "totals").get("drives")),
     ),
     StarPilotSensorEntityDescription(
         key="total_engaged_percent",
@@ -294,8 +301,9 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         key="week_drives",
         translation_key="week_drives",
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         icon="mdi:car-multiple",
-        value_fn=lambda d: _dict(d.drive_stats, "week").get("drives"),
+        value_fn=lambda d: _int_or_none(_dict(d.drive_stats, "week").get("drives")),
     ),
     StarPilotSensorEntityDescription(
         key="week_engaged_percent",
@@ -372,15 +380,17 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         key="last_drive_distracted",
         translation_key="last_drive_distracted",
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         icon="mdi:eye-off-outline",
-        value_fn=lambda d: _dict(d.drive_stats, "lastDrive").get("distractedMoments"),
+        value_fn=lambda d: _int_or_none(_dict(d.drive_stats, "lastDrive").get("distractedMoments")),
     ),
     StarPilotSensorEntityDescription(
         key="last_drive_unresponsive",
         translation_key="last_drive_unresponsive",
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         icon="mdi:alert-circle-outline",
-        value_fn=lambda d: _dict(d.drive_stats, "lastDrive").get("unresponsiveMoments"),
+        value_fn=lambda d: _int_or_none(_dict(d.drive_stats, "lastDrive").get("unresponsiveMoments")),
     ),
     StarPilotSensorEntityDescription(
         key="last_drive_model",
@@ -548,9 +558,10 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         key="crash_report_count",
         translation_key="crash_report_count",
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:bug-outline",
-        value_fn=lambda d: d.crash_reports.get("reportCount"),
+        value_fn=lambda d: _int_or_none(d.crash_reports.get("reportCount")),
         attrs_fn=lambda d: {
             "storage_bytes": d.crash_reports.get("storageBytes"),
             "latest_report": d.crash_reports["reports"][0].get("name")
@@ -610,6 +621,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         key="sentry_event_count",
         translation_key="sentry_event_count",
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         icon="mdi:shield-car",
         value_fn=lambda d: (
             len(d.sentry_events["events"])
