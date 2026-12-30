@@ -1,0 +1,122 @@
+# StarPilot Galaxy Theme for Home Assistant
+# Modeled directly on StarPilot's official Galaxy UI design tokens (galaxy.css).
+#
+# Install:
+# 1. Copy this file into `/config/themes/starpilot_galaxy.yaml`.
+# 2. Ensure `configuration.yaml` includes:
+#      frontend:
+#        themes: !include_dir_merge_named themes
+# 3. Reload themes (Developer Tools -> Actions -> frontend.reload_themes) and
+#    select "StarPilot Galaxy" in your user profile or dashboard view settings.
+
+StarPilot Galaxy:
+  # Brand & accent palette
+  primary-color: "#9d72ff"
+  light-primary-color: "#b38fff"
+  dark-primary-color: "#7849e8"
+  accent-color: "#4de8e8"
+  text-primary-color: "#f4f3fa"
+  text-light-primary-color: "#ede4ff"
+
+  # Card & control styling
+  ha-card-border-radius: "16px"
+  ha-card-border-width: "1px"
+  ha-dialog-border-radius: "22px"
+  ha-bar-rounding: "9999px"
+  control-border-radius: "12px"
+  input-shape-border-radius: "12px"
+
+  # Typography
+  primary-font-family: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+  paper-font-common-base_-_font-family: "var(--primary-font-family)"
+  paper-font-common-code_-_font-family: 'ui-monospace, SFMono-Regular, Menlo, monospace'
+
+  modes:
+    dark:
+      # Deep cosmic indigo canvas & glassmorphic surfaces
+      primary-background-color: "#070712"
+      secondary-background-color: "#0f0c1d"
+      lovelace-background: >
+        radial-gradient(circle at 12% 8%, rgba(157, 114, 255, 0.16), transparent 42%),
+        radial-gradient(circle at 88% 12%, rgba(77, 232, 232, 0.10), transparent 38%),
+        linear-gradient(180deg, #070712 0%, #0d0a1c 100%)
+      card-background-color: "rgba(22, 18, 40, 0.80)"
+      ha-card-background: "rgba(22, 18, 40, 0.80)"
+      ha-card-border-color: "rgba(255, 255, 255, 0.12)"
+      ha-card-box-shadow: "0 8px 28px rgba(0, 0, 0, 0.38)"
+      clear-background-color: "#151226"
+
+      # Header & sidebar
+      app-header-background-color: "rgba(13, 10, 26, 0.88)"
+      app-header-text-color: "#f4f3fa"
+      sidebar-background-color: "#0c0a18"
+      sidebar-text-color: "#a6a3c2"
+      sidebar-icon-color: "#8c89aa"
+      sidebar-selected-text-color: "#ede4ff"
+      sidebar-selected-icon-color: "#9d72ff"
+      divider-color: "rgba(255, 255, 255, 0.08)"
+      outline-color: "rgba(255, 255, 255, 0.10)"
+
+      # Text & icons
+      primary-text-color: "#f4f3fa"
+      secondary-text-color: "#a6a3c2"
+      disabled-text-color: "#6b688a"
+      state-icon-color: "#9d72ff"
+      state-icon-active-color: "#4de8e8"
+      state-active-color: "#5ce8d9"
+
+      # Semantic state colors matching StarPilot Galaxy
+      success-color: "#5ce8d9"
+      warning-color: "#ffc878"
+      error-color: "#ff577b"
+      info-color: "#60a5fa"
+      state-binary_sensor-active-color: "#5ce8d9"
+      state-switch-active-color: "#9d72ff"
+      state-update-active-color: "#ffc878"
+
+      # Switches, sliders & inputs
+      switch-checked-button-color: "#9d72ff"
+      switch-checked-track-color: "rgba(157, 114, 255, 0.42)"
+      switch-unchecked-button-color: "#8c89aa"
+      switch-unchecked-track-color: "rgba(255, 255, 255, 0.14)"
+      input-fill-color: "rgba(30, 25, 54, 0.85)"
+      input-ink-color: "#f4f3fa"
+      input-label-ink-color: "#a6a3c2"
+      mdc-theme-surface: "#151226"
+      mdc-dialog-surface-color: "#151226"
+
+    light:
+      # StarPilot Galaxy Light palette
+      primary-color: "#7849e8"
+      accent-color: "#0b9696"
+      primary-background-color: "#eef1fa"
+      secondary-background-color: "#e6e9f6"
+      lovelace-background: >
+        radial-gradient(circle at 12% 8%, rgba(120, 73, 232, 0.10), transparent 44%),
+        radial-gradient(circle at 88% 12%, rgba(11, 150, 150, 0.08), transparent 40%),
+        linear-gradient(180deg, #eef1fa 0%, #f5f3fc 100%)
+      card-background-color: "rgba(255, 255, 255, 0.88)"
+      ha-card-background: "rgba(255, 255, 255, 0.88)"
+      ha-card-border-color: "rgba(120, 73, 232, 0.20)"
+      ha-card-box-shadow: "0 8px 24px rgba(80, 60, 140, 0.08)"
+
+      app-header-background-color: "#ffffff"
+      app-header-text-color: "#171526"
+      sidebar-background-color: "#f4f2fa"
+      sidebar-text-color: "#565275"
+      sidebar-icon-color: "#6c678c"
+      sidebar-selected-text-color: "#471fa8"
+      sidebar-selected-icon-color: "#7849e8"
+      divider-color: "rgba(120, 73, 232, 0.12)"
+
+      primary-text-color: "#171526"
+      secondary-text-color: "#565275"
+      disabled-text-color: "#8c89aa"
+      state-icon-color: "#7849e8"
+      state-icon-active-color: "#0b9696"
+      state-active-color: "#07756c"
+
+      success-color: "#07756c"
+      warning-color: "#9e5d00"
+      error-color: "#d63a62"
+      info-color: "#2563eb"

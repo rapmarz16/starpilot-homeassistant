@@ -146,6 +146,7 @@
       "recording_storage_used_percent": { "name": "Recording SSD used" },
       "active_model": { "name": "Active driving model" },
       "software_branch": { "name": "Software branch" },
+      "updater_status": { "name": "Updater status" },
       "crash_report_count": { "name": "Crash reports" },
       "map_status": { "name": "Map status" },
       "navigation_status": { "name": "Navigation status" },

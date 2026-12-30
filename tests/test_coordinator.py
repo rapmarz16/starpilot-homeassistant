@@ -250,3 +250,27 @@ async def test_optional_endpoint_auth_error_triggers_reauth() -> None:
 
     with pytest.raises(ConfigEntryAuthFailed):
         await coord.async_config_entry_first_refresh()
+
+
+async def test_software_followup_refreshes_run_and_cancel_cleanly() -> None:
+    """Scheduled software follow-up refreshes poll software_status and cancel cleanly on unload."""
+    import asyncio
+
+    hass = HomeAssistant()
+    entry = ConfigEntry()
+    client = MockGalaxyClient()
+    coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
+    await coord.async_config_entry_first_refresh()
+
+    client.calls.clear()
+    coord.schedule_software_followup_refreshes(delays=(0.01, 0.02))
+    await asyncio.sleep(0.06)
+    assert client.calls.count("software_status") == 2
+
+    # Schedule a long follow-up and verify cancel cleans it up without error
+    coord.schedule_software_followup_refreshes(delays=(10.0, 20.0))
+    task = coord._software_followup_task
+    assert task is not None and not task.done()
+    coord.async_cancel_pending_tasks()
+    await asyncio.sleep(0)
+    assert task.cancelled()

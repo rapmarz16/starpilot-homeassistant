@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -58,16 +59,16 @@ def _populated_data(*, online: bool = True, vehicle_state: str = STATE_DRIVING) 
         device_type="tici",
         last_seen=datetime(2026, 12, 29, 18, 0, tzinfo=timezone.utc),
         device_state={"state": vehicle_state},
-        system_summary=dict(SYSTEM_SUMMARY_NORMAL),
-        drive_stats=dict(DRIVE_STATS_RESPONSE),
-        software_status=dict(SOFTWARE_STATUS_RESPONSE),
-        model_status=dict(MODEL_STATUS_RESPONSE),
-        map_status=dict(MAP_STATUS_RESPONSE),
-        navigation_status=dict(NAVIGATION_STATUS_RESPONSE),
-        sentry_events=dict(SENTRY_EVENTS_RESPONSE),
-        sentry_notifications=dict(SENTRY_NOTIFICATIONS_RESPONSE),
-        crash_reports=dict(CRASH_REPORTS_RESPONSE),
-        galaxy_status=dict(GALAXY_STATUS_RESPONSE),
+        system_summary=copy.deepcopy(SYSTEM_SUMMARY_NORMAL),
+        drive_stats=copy.deepcopy(DRIVE_STATS_RESPONSE),
+        software_status=copy.deepcopy(SOFTWARE_STATUS_RESPONSE),
+        model_status=copy.deepcopy(MODEL_STATUS_RESPONSE),
+        map_status=copy.deepcopy(MAP_STATUS_RESPONSE),
+        navigation_status=copy.deepcopy(NAVIGATION_STATUS_RESPONSE),
+        sentry_events=copy.deepcopy(SENTRY_EVENTS_RESPONSE),
+        sentry_notifications=copy.deepcopy(SENTRY_NOTIFICATIONS_RESPONSE),
+        crash_reports=copy.deepcopy(CRASH_REPORTS_RESPONSE),
+        galaxy_status=copy.deepcopy(GALAXY_STATUS_RESPONSE),
     )
 
 
@@ -91,6 +92,7 @@ def _fake_coordinator(data: StarPilotData, *, voltage_fresh: bool = True) -> Sim
         async_request_full_refresh=AsyncMock(),
         async_refresh_software=AsyncMock(),
         async_refresh_navigation=AsyncMock(),
+        schedule_software_followup_refreshes=lambda *args, **kwargs: None,
         async_set_updated_data=lambda d: setattr(coord, "data", d),
     )
     return coord
@@ -105,6 +107,23 @@ async def test_sensors_null_safety_and_offline_attr_restoration() -> None:
     assert sensors["last_drive_engaged_percent"].native_value == 88.0
     assert sensors["active_model"].native_value == "StarModel v3"
     assert sensors["last_seen"].entity_description.entity_registry_enabled_default is False
+    assert sensors["updater_status"].native_value == "update_ready"
+    updater_attrs = sensors["updater_status"].extra_state_attributes
+    assert updater_attrs is not None
+    assert updater_attrs["target_branch"] == "release"
+    assert updater_attrs["last_checked"] is not None
+
+    # Active fast update stage & up-to-date states on updater_status
+    coord.data.software_status["updater"]["fast"] = {
+        "stage": "fetching",
+        "percent": 42,
+        "detail": "Downloading update",
+    }
+    assert sensors["updater_status"].native_value == "fetching (42%)"
+    coord.data.software_status["updater"]["fast"] = None
+    coord.data.software_status["updater"]["finalizedUpdateReady"] = False
+    coord.data.software_status["updater"]["targetChangeFound"] = False
+    assert sensors["updater_status"].native_value == "up_to_date"
 
     # JSON null sub-objects must not crash
     null_data = StarPilotData(

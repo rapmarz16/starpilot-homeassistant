@@ -36,6 +36,7 @@ async def _press_check_updates(coordinator: StarPilotDataUpdateCoordinator) -> N
     except StarPilotError as err:
         raise HomeAssistantError(f"Unable to check for updates: {err}") from err
     await coordinator.async_refresh_software()
+    coordinator.schedule_software_followup_refreshes()
 
 
 async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -> None:
@@ -60,6 +61,7 @@ async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -
     except StarPilotError as err:
         raise HomeAssistantError(f"Unable to update StarPilot: {err}") from err
     await coordinator.async_refresh_software()
+    coordinator.schedule_software_followup_refreshes()
 
 
 async def _press_clear_destination(coordinator: StarPilotDataUpdateCoordinator) -> None:

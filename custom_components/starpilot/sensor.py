@@ -97,6 +97,72 @@ def _latest_sentry_event(data: StarPilotData) -> dict[str, Any] | None:
     return max(valid, key=lambda e: int(e.get("systemTimeMs") or 0))
 
 
+def _iso_utc(ts: Any) -> str | None:
+    if isinstance(ts, (int, float)) and ts > 0:
+        return datetime.fromtimestamp(float(ts), timezone.utc).isoformat()
+    return None
+
+
+def _updater_status_value(data: StarPilotData) -> str | None:
+    updater = _dict(data.software_status, "updater")
+    if not updater:
+        return None
+    fast = _dict(updater, "fast")
+    stage = fast.get("stage")
+    if stage in (
+        "preparing",
+        "fetching",
+        "validating",
+        "applying",
+        "agnos",
+        "submodules",
+        "rebooting",
+        "finalizing",
+    ):
+        pct = fast.get("percent")
+        if isinstance(pct, (int, float)):
+            return f"{stage} ({int(max(0, min(100, pct)))}%)"
+        return str(stage)
+    check = _dict(fast, "check")
+    if check.get("state") == "checking":
+        return "checking"
+    raw_state = updater.get("state")
+    if isinstance(raw_state, str) and raw_state.strip():
+        cleaned = raw_state.strip()
+        if cleaned.lower() != "idle":
+            return cleaned
+    if updater.get("finalizedUpdateReady"):
+        return "update_ready"
+    if updater.get("targetChangeFound"):
+        return "update_available"
+    if isinstance(raw_state, str) and raw_state.strip().lower() == "idle":
+        return "up_to_date"
+    return None
+
+
+def _updater_status_attrs(data: StarPilotData) -> dict[str, Any] | None:
+    updater = _dict(data.software_status, "updater")
+    if not updater:
+        return None
+    fast = _dict(updater, "fast")
+    check = _dict(fast, "check")
+    return {
+        "raw_state": updater.get("state"),
+        "target_branch": updater.get("targetBranch"),
+        "last_checked": _iso_utc(updater.get("lastCheckedAt") or check.get("completedAt")),
+        "last_fetch": _iso_utc(updater.get("lastFetchAt")),
+        "last_updated": _iso_utc(updater.get("lastSuccessAt")),
+        "target_change_found": updater.get("targetChangeFound"),
+        "finalized_update_ready": updater.get("finalizedUpdateReady"),
+        "failed_count": updater.get("failedCount"),
+        "detail": fast.get("detail") or check.get("detail"),
+        "fast_stage": fast.get("stage"),
+        "fast_percent": fast.get("percent"),
+        "check_state": check.get("state"),
+        "check_detail": check.get("detail"),
+    }
+
+
 def _nav_state_value(data: StarPilotData) -> str | None:
     nav = data.navigation_status
     if not isinstance(nav, dict) or not nav:
@@ -470,6 +536,13 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         }
         if d.software_status
         else None,
+    ),
+    StarPilotSensorEntityDescription(
+        key="updater_status",
+        translation_key="updater_status",
+        icon="mdi:update",
+        value_fn=_updater_status_value,
+        attrs_fn=_updater_status_attrs,
     ),
     StarPilotSensorEntityDescription(
         key="crash_report_count",

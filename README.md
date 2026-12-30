@@ -31,10 +31,10 @@ Connects directly to StarPilot's built-in **Galaxy** server—**no extra softwar
 ### Device & Vehicle Health + Updates (`/api/system/summary`, `/api/software/status`, `/api/models/status`, `/api/maps/status`, `/api/crash-reports`)
 - `sensor.<car>_car_battery_voltage`, `cpu_temperature`, `gpu_temperature`, `hotspot_temperature`, `cpu_usage`, `memory_usage`
 - `sensor.<car>_internal_storage_used`, `recording_ssd_used` (comma 3 SSD)
-- `sensor.<car>_active_driving_model`, `software_branch`, `crash_reports`, `map_status`
-- `update.<car>_starpilot_software` *(offers Install only when finalized & parked)* and `update.<car>_agnos_os`
+- `sensor.<car>_active_driving_model`, `software_branch`, `updater_status` *(live updater feedback + `last_checked` / `detail` attributes)*, `crash_reports`, `map_status`
+- `update.<car>_starpilot_software` *(one-click download/install while parked)* and `update.<car>_agnos_os`
 - `binary_sensor.<car>_update_available`, `low_voltage_battery_protection`, `parked_polling_paused`
-- `button.<car>_refresh_now`, `button.<car>_check_for_updates`
+- `button.<car>_refresh_now`, `button.<car>_check_for_updates`, `button.<car>_check_and_update` *(auto-refreshes updater status after pressing)*
 
 ### GPS & Navigation Automations (`/api/navigation/status`, `/api/navigation/action`)
 - `device_tracker.<car>_location` *(live GPS over Firestar Link/LAN/Tailscale, persists parked pin while offline)*
@@ -89,7 +89,8 @@ Open **Configure** on your StarPilot integration entry to customize:
   - [`sentry_alarm_alert.yaml`](blueprints/automation/starpilot/sentry_alarm_alert.yaml)
   - [`low_battery_alert.yaml`](blueprints/automation/starpilot/low_battery_alert.yaml)
   - [`update_available_alert.yaml`](blueprints/automation/starpilot/update_available_alert.yaml)
-- **Sample Dashboard**: [`dashboards/starpilot_dashboard.yaml`](dashboards/starpilot_dashboard.yaml)
+- **Sample Dashboard (Modern Sections Layout + StarPilot Galaxy Palette)**: [`dashboards/starpilot_dashboard.yaml`](dashboards/starpilot_dashboard.yaml)
+- **Companion StarPilot Galaxy Theme (Dark & Light)**: [`themes/starpilot_galaxy.yaml`](themes/starpilot_galaxy.yaml) *(modeled on StarPilot Galaxy's official `#070712` / `#9d72ff` / `#4de8e8` / `#5ce8d9` glassmorphic palette)*
 
 ---
 

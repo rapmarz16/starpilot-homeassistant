@@ -53,6 +53,7 @@ def _mock_coord(name: str) -> SimpleNamespace:
         async_request_full_refresh=AsyncMock(),
         async_refresh_navigation=AsyncMock(),
         async_refresh_software=AsyncMock(),
+        schedule_software_followup_refreshes=lambda *args, **kwargs: None,
     )
 
 
@@ -208,3 +209,13 @@ def test_manifests_hassfest_strings_blueprints_and_dashboard_valid() -> None:
     assert "camera_view: auto" not in dashboard_text
     dashboard = yaml.safe_load(dashboard_text)
     assert dashboard["title"] == "StarPilot"
+    assert dashboard["views"][0]["type"] == "sections"
+    assert dashboard["views"][0]["theme"] == "StarPilot Galaxy"
+    assert "sensor.starpilot_updater_status" in dashboard_text
+
+    # Companion StarPilot Galaxy theme parses cleanly and includes dark & light modes
+    theme = yaml.safe_load(
+        (REPO_ROOT / "themes" / "starpilot_galaxy.yaml").read_text(encoding="utf-8")
+    )
+    assert "StarPilot Galaxy" in theme
+    assert set(theme["StarPilot Galaxy"]["modes"].keys()) == {"dark", "light"}

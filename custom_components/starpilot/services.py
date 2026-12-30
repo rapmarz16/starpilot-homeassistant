@@ -128,6 +128,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                     f"Failed to check updates on {coordinator.data.device_name}: {err}"
                 ) from err
             await coordinator.async_refresh_software()
+            coordinator.schedule_software_followup_refreshes()
 
     async def handle_refresh(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))

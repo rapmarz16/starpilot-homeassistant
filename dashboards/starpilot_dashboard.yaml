@@ -1,95 +1,524 @@
-# Sample Lovelace Dashboard for StarPilot Home Assistant Integration
-# Replace `starpilot` entity prefixes below with your device's entity prefix if renamed.
+# StarPilot Galaxy Dashboard for Home Assistant (Modern Sections Layout)
+#
+# Quick setup:
+# 1. Replace `starpilot_` below with your device's entity prefix if renamed
+#    (for example, replace `starpilot_` with `car_carnival_`).
+# 2. Paste into a new Dashboard -> Edit -> Raw configuration editor.
+# 3. Optional (recommended for full Galaxy glassmorphism): install the companion
+#    theme from `themes/starpilot_galaxy.yaml` and reload HA themes.
+#
+# Uses 100% built-in Home Assistant cards (zero custom HACS frontend cards required)
+# and never wakes parked cameras on dashboard view.
+
 title: StarPilot
 views:
-  - title: Overview
+  - title: Galaxy Overview
     path: starpilot
-    icon: mdi:car-cruise-control
-    cards:
-      - type: vertical-stack
+    icon: mdi:star-four-points
+    type: sections
+    max_columns: 3
+    dense_section_placement: true
+    theme: StarPilot Galaxy
+    badges:
+      - type: entity
+        entity: binary_sensor.starpilot_online
+        name: Link
+        color: "#5ce8d9"
+      - type: entity
+        entity: sensor.starpilot_vehicle_state
+        name: State
+        color: "#9d72ff"
+      - type: entity
+        entity: sensor.starpilot_car_battery_voltage
+        name: Battery
+        color: "#4de8e8"
+      - type: entity
+        entity: sensor.starpilot_active_driving_model
+        name: Model
+        color: "#9d72ff"
+      - type: entity
+        entity: binary_sensor.starpilot_update_available
+        name: Update
+        color: "#ffc878"
+
+    sections:
+      # ========================================================================
+      # 1. VEHICLE COMMAND DECK & NAVIGATION
+      # ========================================================================
+      - type: grid
         cards:
-          - type: entities
-            title: Vehicle & Connection Status
-            show_header_toggle: false
-            entities:
-              - entity: binary_sensor.starpilot_online
-              - entity: sensor.starpilot_vehicle_state
-              - entity: sensor.starpilot_active_connection
-              - entity: sensor.starpilot_active_driving_model
-              - entity: sensor.starpilot_navigation_destination
-              - entity: button.starpilot_refresh_now
+          - type: markdown
+            grid_options:
+              columns: 12
+            content: >
+              ## <ha-icon icon="mdi:star-four-points"></ha-icon> StarPilot Galaxy
+
+              **Status:** {{ states('sensor.starpilot_vehicle_state') | title }}
+              · **Link:** {{ 'Online' if is_state('binary_sensor.starpilot_online', 'on') else 'Offline' }}
+              ({{ states('sensor.starpilot_active_connection') | replace('_', ' ') | title }})
+
+              **Branch:** `{{ states('sensor.starpilot_software_branch') }}`
+              · **Updater:** {{ states('sensor.starpilot_updater_status') | replace('_', ' ') | title }}
+              · **Model:** {{ states('sensor.starpilot_active_driving_model') }}
+
+          - type: heading
+            heading: Vehicle & Navigation
+            heading_style: title
+            icon: mdi:car-connected
+
+          - type: tile
+            entity: binary_sensor.starpilot_online
+            name: Connection
+            color: "#5ce8d9"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_vehicle_state
+            name: Vehicle State
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_active_driving_model
+            name: Driving Model
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_navigation_status
+            name: Navigation
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_navigation_destination
+            name: Destination
+            color: "#4de8e8"
+            grid_options:
+              columns: 12
+
+          - type: tile
+            entity: button.starpilot_refresh_now
+            name: Refresh Now
+            color: "#9d72ff"
+            tap_action:
+              action: toggle
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: button.starpilot_clear_navigation_destination
+            name: Clear Dest
+            color: "#ff577b"
+            tap_action:
+              action: toggle
+            grid_options:
+              columns: 6
 
           - type: map
-            title: Vehicle Location
             default_zoom: 14
+            dark_mode: true
+            aspect_ratio: "16:9"
+            grid_options:
+              columns: 12
             entities:
               - entity: device_tracker.starpilot_location
 
-      - type: vertical-stack
+      # ========================================================================
+      # 2. LAST DRIVE INSIGHTS
+      # ========================================================================
+      - type: grid
         cards:
-          - type: entities
-            title: Last Drive Insights
-            entities:
-              - entity: sensor.starpilot_last_drive_distance
-              - entity: sensor.starpilot_last_drive_duration
-              - entity: sensor.starpilot_last_drive_engagement
-              - entity: sensor.starpilot_last_drive_always_on_lateral
-              - entity: sensor.starpilot_last_drive_distracted_moments
-              - entity: sensor.starpilot_last_drive_unresponsive_moments
-              - entity: sensor.starpilot_last_drive_model
+          - type: heading
+            heading: Last Drive Insights
+            heading_style: title
+            icon: mdi:steering
 
-          - type: entities
-            title: Weekly & All-Time Driving Stats
-            entities:
-              - entity: sensor.starpilot_weekly_distance
-              - entity: sensor.starpilot_weekly_drive_time
-              - entity: sensor.starpilot_weekly_drives
-              - entity: sensor.starpilot_weekly_engagement
-              - entity: sensor.starpilot_weekly_always_on_lateral
-              - type: divider
-              - entity: sensor.starpilot_total_distance
-              - entity: sensor.starpilot_total_drive_time
-              - entity: sensor.starpilot_total_drives
-              - entity: sensor.starpilot_all_time_engagement
-              - entity: sensor.starpilot_all_time_always_on_lateral
+          - type: gauge
+            entity: sensor.starpilot_last_drive_engagement
+            name: Engagement
+            min: 0
+            max: 100
+            needle: true
+            segments:
+              - from: 0
+                color: "#ff577b"
+              - from: 40
+                color: "#ffc878"
+              - from: 70
+                color: "#9d72ff"
+              - from: 85
+                color: "#5ce8d9"
+            grid_options:
+              columns: 6
 
-      - type: vertical-stack
+          - type: gauge
+            entity: sensor.starpilot_last_drive_always_on_lateral
+            name: Always-On Lateral
+            min: 0
+            max: 100
+            needle: true
+            segments:
+              - from: 0
+                color: "#ff577b"
+              - from: 40
+                color: "#ffc878"
+              - from: 70
+                color: "#9d72ff"
+              - from: 85
+                color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_distance
+            name: Distance
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_duration
+            name: Duration
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_distracted_moments
+            name: Distracted
+            color: "#ffc878"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_unresponsive_moments
+            name: Unresponsive
+            color: "#ff577b"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_last_drive_model
+            name: Last Drive Model
+            color: "#9d72ff"
+            grid_options:
+              columns: 12
+
+      # ========================================================================
+      # 3. WEEKLY & ALL-TIME DRIVING HABITS
+      # ========================================================================
+      - type: grid
         cards:
-          - type: entities
-            title: Hardware Health & Updates
+          - type: heading
+            heading: This Week
+            heading_style: title
+            icon: mdi:calendar-week
+
+          - type: tile
+            entity: sensor.starpilot_weekly_distance
+            name: Weekly Distance
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_weekly_drive_time
+            name: Weekly Time
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_weekly_engagement
+            name: Weekly Engaged
+            color: "#5ce8d9"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_weekly_always_on_lateral
+            name: Weekly AOL
+            color: "#5ce8d9"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_weekly_drives
+            name: Weekly Drives
+            color: "#9d72ff"
+            grid_options:
+              columns: 12
+
+          - type: heading
+            heading: All-Time Totals
+            heading_style: subtitle
+            icon: mdi:trophy-outline
+
+          - type: tile
+            entity: sensor.starpilot_total_distance
+            name: Total Distance
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_total_drive_time
+            name: Total Time
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_all_time_engagement
+            name: All-Time Engaged
+            color: "#5ce8d9"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_all_time_always_on_lateral
+            name: All-Time AOL
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_total_drives
+            name: Total Drives
+            color: "#9d72ff"
+            grid_options:
+              columns: 12
+
+      # ========================================================================
+      # 4. SOFTWARE & UPDATES
+      # ========================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Software & Updates
+            heading_style: title
+            icon: mdi:rocket-launch-outline
+
+          - type: tile
+            entity: update.starpilot_starpilot_software
+            name: StarPilot Software
+            color: "#9d72ff"
+            grid_options:
+              columns: 12
+
+          - type: tile
+            entity: sensor.starpilot_updater_status
+            name: Updater Status
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_software_branch
+            name: Branch
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: update.starpilot_agnos_os
+            name: AGNOS OS
+            color: "#5ce8d9"
+            grid_options:
+              columns: 12
+
+          - type: tile
+            entity: button.starpilot_check_for_updates
+            name: Check Updates
+            color: "#4de8e8"
+            tap_action:
+              action: toggle
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: button.starpilot_check_and_update
+            name: Check & Update
+            color: "#9d72ff"
+            tap_action:
+              action: toggle
+            grid_options:
+              columns: 6
+
+      # ========================================================================
+      # 5. HARDWARE HEALTH & 12V BATTERY PROTECTION
+      # ========================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Hardware & 12V Battery
+            heading_style: title
+            icon: mdi:chip
+
+          - type: gauge
+            entity: sensor.starpilot_car_battery_voltage
+            name: Battery Voltage
+            min: 11
+            max: 15
+            needle: true
+            segments:
+              - from: 11
+                color: "#ff577b"
+              - from: 12.0
+                color: "#ffc878"
+              - from: 12.3
+                color: "#5ce8d9"
+              - from: 14.8
+                color: "#ffc878"
+            grid_options:
+              columns: 6
+
+          - type: gauge
+            entity: sensor.starpilot_internal_storage_used
+            name: Storage Used
+            min: 0
+            max: 100
+            needle: true
+            segments:
+              - from: 0
+                color: "#5ce8d9"
+              - from: 70
+                color: "#ffc878"
+              - from: 85
+                color: "#ff577b"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_cpu_temperature
+            name: CPU Temp
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_gpu_temperature
+            name: GPU Temp
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_cpu_usage
+            name: CPU Usage
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_memory_usage
+            name: Memory
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: binary_sensor.starpilot_low_voltage_battery_protection
+            name: 12V Protection
+            color: "#ffc878"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: binary_sensor.starpilot_parked_polling_paused
+            name: Parked Paused
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_crash_reports
+            name: Crash Reports
+            color: "#ff577b"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_active_connection
+            name: Active Route
+            color: "#5ce8d9"
+            grid_options:
+              columns: 6
+
+          - type: history-graph
+            title: 24h Battery Voltage
+            hours_to_show: 24
+            grid_options:
+              columns: 12
             entities:
               - entity: sensor.starpilot_car_battery_voltage
-              - entity: binary_sensor.starpilot_low_voltage_battery_protection
-              - entity: binary_sensor.starpilot_parked_polling_paused
-              - entity: sensor.starpilot_cpu_temperature
-              - entity: sensor.starpilot_gpu_temperature
-              - entity: sensor.starpilot_internal_storage_used
-              - entity: sensor.starpilot_recording_ssd_used
-              - entity: sensor.starpilot_crash_reports
-              - type: divider
-              - entity: update.starpilot_starpilot_software
-              - entity: update.starpilot_agnos_os
-              - entity: button.starpilot_check_for_updates
-              - entity: button.starpilot_check_and_update
+                name: Battery (V)
 
-          - type: entities
-            title: Sentry Mode & Parked Snapshot
-            entities:
-              - entity: sensor.starpilot_sentry_events
-              - entity: sensor.starpilot_latest_sentry_event
-              - entity: switch.starpilot_sentry_motion_alerts
-              - entity: switch.starpilot_sentry_battery_alerts
-              - entity: button.starpilot_capture_parked_wide_snapshot
+      # ========================================================================
+      # 6. SENTRY MODE & CACHED PARKED SNAPSHOT
+      # ========================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Sentry Mode & Parked Camera
+            heading_style: title
+            icon: mdi:shield-car
+
+          - type: tile
+            entity: sensor.starpilot_sentry_events
+            name: Sentry Events
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.starpilot_latest_sentry_event
+            name: Latest Event
+            color: "#ffc878"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: switch.starpilot_sentry_motion_alerts
+            name: Motion Alerts
+            color: "#9d72ff"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: switch.starpilot_sentry_battery_alerts
+            name: Battery Alerts
+            color: "#4de8e8"
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: button.starpilot_capture_parked_wide_snapshot
+            name: Capture Wide Snapshot (Parked Only)
+            color: "#9d72ff"
+            tap_action:
+              action: toggle
+            grid_options:
+              columns: 12
 
           - type: picture-entity
             title: Latest Sentry Photo
             entity: image.starpilot_latest_sentry_photo
-            show_name: false
+            show_name: true
             show_state: false
+            grid_options:
+              columns: 12
 
           # Displays the last explicitly captured snapshot only; never wakes the parked camera.
           - type: picture-entity
-            title: Last Captured Wide Snapshot
+            title: Cached Parked Wide Snapshot
             entity: camera.starpilot_wide_road_camera_cached_parked_snapshot
-            show_name: false
+            show_name: true
             show_state: false
+            grid_options:
+              columns: 12

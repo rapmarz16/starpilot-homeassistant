@@ -161,6 +161,7 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
         except StarPilotError as err:
             raise HomeAssistantError(f"Failed to start StarPilot update: {err}") from err
         await self.coordinator.async_refresh_software()
+        self.coordinator.schedule_software_followup_refreshes()
 
 
 class StarPilotAgnosUpdateEntity(StarPilotEntity, UpdateEntity):

@@ -62,6 +62,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarPilotConfigEntry) -
         domain_data = hass.data.get(DOMAIN, {})
         coordinator = domain_data.pop(entry.entry_id, None)
         if coordinator is not None:
+            coordinator.async_cancel_pending_tasks()
             session = getattr(coordinator.client, "_session", None)
             if session is not None and hasattr(session, "close"):
                 await session.close()

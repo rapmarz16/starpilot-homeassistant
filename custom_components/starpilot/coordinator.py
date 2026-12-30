@@ -105,6 +105,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._force_full_next: bool = True
         self._has_logged_offline: bool = False
         self._has_logged_low_voltage: bool = False
+        self._software_followup_task: asyncio.Task[Any] | None = None
 
         initial_name = entry.data.get(CONF_DEVICE_NAME) or entry.title or DEFAULT_NAME
         self._cached = StarPilotData(device_name=initial_name)
@@ -207,6 +208,80 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             return
         self._cached.software_status = sw
         self.async_set_updated_data(self._cached)
+
+    @staticmethod
+    def _is_updater_busy(software_status: dict[str, Any]) -> bool:
+        """Return True when StarPilot's updater is actively checking, downloading, or applying."""
+        updater = software_status.get("updater")
+        if not isinstance(updater, dict):
+            return False
+        raw_state = updater.get("state")
+        if isinstance(raw_state, str) and raw_state.strip().lower() not in ("", "idle"):
+            return True
+        fast = updater.get("fast")
+        if isinstance(fast, dict):
+            stage = fast.get("stage")
+            if stage in (
+                "preparing",
+                "fetching",
+                "validating",
+                "applying",
+                "agnos",
+                "submodules",
+                "rebooting",
+                "finalizing",
+            ):
+                return True
+            check = fast.get("check")
+            if isinstance(check, dict) and check.get("state") == "checking":
+                return True
+        return False
+
+    def schedule_software_followup_refreshes(
+        self, delays: tuple[float, ...] = (5.0, 15.0)
+    ) -> None:
+        """Schedule background software-status refreshes so updater feedback updates live."""
+        if (
+            self._software_followup_task is not None
+            and not self._software_followup_task.done()
+        ):
+            self._software_followup_task.cancel()
+
+        async def _followup() -> None:
+            elapsed = 0.0
+            try:
+                for target_delay in delays:
+                    wait = max(0.0, target_delay - elapsed)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    elapsed = target_delay
+                    if not self._cached.online:
+                        return
+                    await self.async_refresh_software()
+
+                # Keep polling briefly (up to 2 extra checks) if a download/install is still running.
+                for _ in range(2):
+                    if not self._cached.online or not self._is_updater_busy(
+                        self._cached.software_status
+                    ):
+                        return
+                    await asyncio.sleep(15.0)
+                    if not self._cached.online:
+                        return
+                    await self.async_refresh_software()
+            except asyncio.CancelledError:
+                return
+
+        self._software_followup_task = asyncio.create_task(_followup())
+
+    def async_cancel_pending_tasks(self) -> None:
+        """Cancel any scheduled follow-up background tasks on unload."""
+        if (
+            self._software_followup_task is not None
+            and not self._software_followup_task.done()
+        ):
+            self._software_followup_task.cancel()
+        self._software_followup_task = None
 
     async def _safe_fetch(self, label: str, coro: Any) -> Any | None:
         """Fetch an optional endpoint.
