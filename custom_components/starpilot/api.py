@@ -195,7 +195,7 @@ class StarPilotGalaxyClient:
         self._endpoints = list(endpoints)
         self._password = password
         self._timeout = request_timeout
-        self._cookies: dict[str, str] = {}
+        self._cookies: dict[str, dict[str, str]] = {}
         self._auth_locks: dict[str, asyncio.Lock] = {
             ep.base_url: asyncio.Lock() for ep in self._endpoints
         }
@@ -229,25 +229,37 @@ class StarPilotGalaxyClient:
         others = [ep for ep in self._endpoints if ep != self._active_endpoint]
         return [self._active_endpoint, *others]
 
-    def _extract_cookie(
-        self, response: aiohttp.ClientResponse, cookie_name: str
-    ) -> str | None:
-        """Extract a named cookie from response cookies or Set-Cookie headers."""
-        if cookie_name in response.cookies:
-            value = response.cookies[cookie_name].value
-            if value:
-                return value
+    def _extract_all_cookies(self, response: aiohttp.ClientResponse) -> dict[str, str]:
+        """Extract all non-empty cookies from response.cookies and Set-Cookie headers."""
+        found: dict[str, str] = {}
+        for name, morsel in response.cookies.items():
+            if morsel.value:
+                found[name] = morsel.value
 
         for header_val in response.headers.getall("Set-Cookie", ()):
             parsed: SimpleCookie[str] = SimpleCookie()
             parsed.load(header_val)
-            if cookie_name in parsed and parsed[cookie_name].value:
-                return parsed[cookie_name].value
-        return None
+            for name, morsel in parsed.items():
+                if morsel.value:
+                    found[name] = morsel.value
+        return found
+
+    def _extract_cookie(
+        self, response: aiohttp.ClientResponse, cookie_name: str
+    ) -> str | None:
+        """Extract a named cookie from response cookies or Set-Cookie headers."""
+        return self._extract_all_cookies(response).get(cookie_name)
 
     def _extract_session_cookie(self, response: aiohttp.ClientResponse) -> str | None:
         """Extract galaxy_session cookie from response headers or cookies."""
         return self._extract_cookie(response, "galaxy_session")
+
+    def _cookie_header(self, base_url: str) -> str | None:
+        """Serialize per-endpoint cookies for the Cookie request header."""
+        jar = self._cookies.get(base_url)
+        if not jar:
+            return None
+        return "; ".join(f"{name}={val}" for name, val in jar.items())
 
     async def _authenticate(
         self, endpoint: GalaxyEndpoint, *, stale_cookie: str | None = None
@@ -255,7 +267,7 @@ class StarPilotGalaxyClient:
         """Authenticate against endpoint with double-checked locking to prevent races."""
         lock = self._auth_locks[endpoint.base_url]
         async with lock:
-            current = self._cookies.get(endpoint.base_url)
+            current = self._cookie_header(endpoint.base_url)
             if current and current != stale_cookie:
                 return
             if stale_cookie is not None and current == stale_cookie:
@@ -291,13 +303,12 @@ class StarPilotGalaxyClient:
                     raise StarPilotConnectionError(
                         f"Device offline via Firestar Link (HTTP {init_resp.status})"
                     )
-                existing_session = self._extract_session_cookie(init_resp)
-                if existing_session:
-                    self._cookies[endpoint.base_url] = existing_session
+                init_cookies = self._extract_all_cookies(init_resp)
+                if "galaxy_session" in init_cookies:
+                    self._cookies[endpoint.base_url] = init_cookies
                     return
-                issued_device = self._extract_cookie(init_resp, "galaxy_login_device")
-                if issued_device:
-                    login_device = issued_device
+                if "galaxy_login_device" in init_cookies:
+                    login_device = init_cookies["galaxy_login_device"]
 
             auth_url = f"{endpoint.origin}/_gateway/devices/auth"
             headers = {
@@ -315,24 +326,36 @@ class StarPilotGalaxyClient:
                 allow_redirects=False,
                 timeout=timeout,
             ) as resp:
-                cookie = self._extract_session_cookie(resp)
                 if resp.status in (502, 503, 504):
                     raise StarPilotConnectionError(
                         f"Device offline via Firestar Link (HTTP {resp.status})"
                     )
-                if cookie:
-                    self._cookies[endpoint.base_url] = cookie
+                resp_cookies = self._extract_all_cookies(resp)
+                # Drop transient login-device cookie if gateway re-emitted it; keep session cookies.
+                session_cookies = {
+                    k: v for k, v in resp_cookies.items() if k != "galaxy_login_device"
+                }
+                if session_cookies:
+                    self._cookies[endpoint.base_url] = session_cookies
                     return
+                location = resp.headers.get("Location", "")
+                loc_query = urlsplit(location).query
+                _LOGGER.warning(
+                    "Firestar Link auth failed: status=%s redirect_query=%r cookie_names=%s",
+                    resp.status,
+                    loc_query,
+                    sorted(resp_cookies.keys()),
+                )
                 if resp.status in (301, 302, 303, 307, 308):
-                    location = resp.headers.get("Location", "").lower()
+                    loc_lower = location.lower()
                     if any(
-                        hint in location
+                        hint in loc_lower
                         for hint in ("unreachable", "offline", "timeout", "unavailable")
                     ):
                         raise StarPilotConnectionError(
                             "Device is unreachable via Firestar Link"
                         )
-                    if "error=" in location:
+                    if "error=" in loc_lower:
                         raise StarPilotAuthError(
                             "Invalid Galaxy password for Firestar Link"
                         )
@@ -363,7 +386,7 @@ class StarPilotGalaxyClient:
                 ) as resp:
                     cookie = self._extract_session_cookie(resp)
                     if cookie:
-                        self._cookies[endpoint.base_url] = cookie
+                        self._cookies[endpoint.base_url] = {"galaxy_session": cookie}
                         return
                     if resp.status == 200:
                         data = await self._safe_json(resp)
@@ -404,7 +427,7 @@ class StarPilotGalaxyClient:
                         raise StarPilotAuthError(
                             "Galaxy login succeeded without issuing a session cookie"
                         )
-                    self._cookies[endpoint.base_url] = cookie
+                    self._cookies[endpoint.base_url] = {"galaxy_session": cookie}
                     return
                 if resp.status in (401, 403):
                     raise StarPilotAuthError("Invalid Galaxy password")
@@ -493,9 +516,9 @@ class StarPilotGalaxyClient:
             if json_body is not None:
                 headers["Content-Type"] = "application/json"
 
-        sent_cookie = self._cookies.get(endpoint.base_url)
+        sent_cookie = self._cookie_header(endpoint.base_url)
         if sent_cookie:
-            headers["Cookie"] = f"galaxy_session={sent_cookie}"
+            headers["Cookie"] = sent_cookie
 
         timeout = aiohttp.ClientTimeout(total=timeout_seconds or self._timeout)
         try:
@@ -521,6 +544,13 @@ class StarPilotGalaxyClient:
                             timeout_seconds=timeout_seconds,
                             allow_reauth=False,
                         )
+                    _LOGGER.warning(
+                        "StarPilot API rejected session on %s (%s): status=%s cookie_names=%s",
+                        path,
+                        endpoint.mode,
+                        resp.status,
+                        sorted((self._cookies.get(endpoint.base_url) or {}).keys()),
+                    )
                     raise StarPilotAuthError("Galaxy session rejected or expired")
 
                 if resp.status == 403:
@@ -553,9 +583,12 @@ class StarPilotGalaxyClient:
                     err_text = await self._safe_error_message(resp)
                     raise StarPilotError(err_text or f"HTTP {resp.status}")
 
-                new_cookie = self._extract_session_cookie(resp)
-                if new_cookie:
-                    self._cookies[endpoint.base_url] = new_cookie
+                new_cookies = self._extract_all_cookies(resp)
+                if new_cookies:
+                    existing = self._cookies.setdefault(endpoint.base_url, {})
+                    for k, v in new_cookies.items():
+                        if k != "galaxy_login_device":
+                            existing[k] = v
 
                 content_type = resp.headers.get("Content-Type", "").lower()
                 if "text/html" in content_type:
