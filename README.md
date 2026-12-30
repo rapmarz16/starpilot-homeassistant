@@ -8,6 +8,10 @@ An unofficial custom Home Assistant integration (HACS / HA Marketplace ready) fo
 
 Connects directly to StarPilot's built-in **Galaxy** server—**no extra software on your comma device, no comma.ai cloud dependency, and no 90-day JWT rotation**.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rapmarz16/starpilot-homeassistant/master/assets/dashboard_preview.png" alt="StarPilot for Home Assistant — Built-in Galaxy Dashboard" width="100%">
+</p>
+
 ---
 
 ## Requirements
