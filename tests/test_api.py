@@ -330,6 +330,8 @@ async def test_failover_reads_only_no_post_replay_and_json_503_action_error() ->
         calls.append((method, url))
         if url.endswith("/api/auth/login"):
             return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if url.endswith("/api/software/status"):
+            return FakeResponse(200, json_data=SOFTWARE_STATUS_RESPONSE)
         if url.endswith("/api/software/action"):
             return aiohttp.ClientConnectionError("timeout after send")
         if url.endswith("/api/cameras/snapshot"):
@@ -401,3 +403,44 @@ async def test_validate_connection_checks_fallback_and_handles_bad_json() -> Non
 
     with pytest.raises(StarPilotError, match="Malformed JSON"):
         await client.async_get_navigation_status()
+
+
+async def test_firestar_offline_503_json_is_connection_error_and_updater_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Firestar 503 'cannot be reached' raises StarPilotConnectionError; updater warms & retries."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("custom_components.starpilot.api.asyncio.sleep", AsyncMock())
+    sw_post_attempts = 0
+
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        nonlocal sw_post_attempts
+        if url.endswith("/api/auth/login"):
+            return FakeResponse(200, json_data={"authenticated": True}, cookies={"galaxy_session": "t"})
+        if url.endswith("/api/device/state"):
+            return FakeResponse(
+                503,
+                json_data={"error": "Your comma cannot be reached. Check your connection and try again."},
+            )
+        if url.endswith("/api/software/status"):
+            return FakeResponse(200, json_data=SOFTWARE_STATUS_RESPONSE)
+        if url.endswith("/api/software/action"):
+            sw_post_attempts += 1
+            if sw_post_attempts == 1:
+                return FakeResponse(409, json_data={"error": "Getting the updater ready…"})
+            return FakeResponse(200, json_data={"ok": True})
+        raise AssertionError(f"Unexpected {method} {url}")
+
+    client = StarPilotGalaxyClient(
+        FakeSession(handler),  # type: ignore[arg-type]
+        [GalaxyEndpoint.from_local("192.168.1.20")],
+        password="pw",
+    )
+
+    with pytest.raises(StarPilotConnectionError, match="cannot be reached"):
+        await client.async_get_device_state()
+
+    res = await client.async_software_action("check")
+    assert res == {"ok": True}
+    assert sw_post_attempts == 2

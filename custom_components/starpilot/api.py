@@ -561,12 +561,29 @@ class StarPilotGalaxyClient:
 
                 if resp.status == 503:
                     err_text = await self._safe_error_message(resp)
-                    if err_text:
-                        # StarPilot returns 503 + JSON {"error": "..."} for unavailable features.
-                        raise StarPilotActionError(err_text)
-                    raise StarPilotConnectionError(
-                        f"Galaxy unavailable at {endpoint.redacted_label} (HTTP 503)"
-                    )
+                    low_err = err_text.lower()
+                    if (
+                        not err_text
+                        or path == "/api/device/state"
+                        or any(
+                            hint in low_err
+                            for hint in (
+                                "cannot be reached",
+                                "unreachable",
+                                "offline",
+                                "timed out",
+                                "timeout",
+                                "bad gateway",
+                                "tunnel",
+                            )
+                        )
+                    ):
+                        raise StarPilotConnectionError(
+                            err_text
+                            or f"Galaxy unavailable at {endpoint.redacted_label} (HTTP 503)"
+                        )
+                    # StarPilot returns 503 + JSON {"error": "..."} for unavailable optional features.
+                    raise StarPilotActionError(err_text)
 
                 if resp.status in (502, 504):
                     raise StarPilotConnectionError(
@@ -841,7 +858,12 @@ class StarPilotGalaxyClient:
     async def async_software_action(
         self, action: str, branch: str | None = None
     ) -> dict[str, Any]:
-        """Trigger a safe updater action ('check', 'download', 'update', 'install')."""
+        """Trigger a safe updater action ('check', 'download', 'update', 'install').
+
+        StarPilot's Galaxy UpdaterProcess lazily subscribes to managerState and
+        requires a fresh packet (<3s old), returning HTTP 409 'Getting the updater ready…'
+        on the first call after idle. Warm /api/software/status and retry briefly if needed.
+        """
         if action not in ("check", "download", "update", "install"):
             raise ValueError(f"Unsupported software action: {action}")
         payload: dict[str, Any] = {"action": action}
@@ -849,10 +871,31 @@ class StarPilotGalaxyClient:
             if not branch:
                 raise ValueError("Target branch is required for software install/update")
             payload["branch"] = branch
-        data = await self._request(
-            "POST", "/api/software/action", json_body=payload, allow_failover=False
-        )
-        return data if isinstance(data, dict) else {}
+
+        for attempt in range(3):
+            if attempt > 0:
+                await asyncio.sleep(1.2)
+            # Warm/drain Galaxy's managerState SubMaster via /api/software/status first.
+            try:
+                await self._request(
+                    "GET", "/api/software/status", allow_failover=False
+                )
+            except StarPilotActionError:
+                pass
+            try:
+                data = await self._request(
+                    "POST",
+                    "/api/software/action",
+                    json_body=payload,
+                    allow_failover=False,
+                )
+                return data if isinstance(data, dict) else {}
+            except StarPilotActionError as err:
+                if "getting the updater ready" in str(err).lower() and attempt < 2:
+                    continue
+                raise
+
+        return {}
 
     async def async_set_navigation_destination(
         self,

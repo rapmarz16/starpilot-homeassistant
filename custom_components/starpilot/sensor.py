@@ -372,6 +372,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         value_fn=lambda d: _dict(d.system_summary, "vitals").get("hotspotTempC"),
         persist_offline=False,
     ),
@@ -428,6 +429,7 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         icon="mdi:sd",
         value_fn=lambda d: _storage_percent(_dict(d.system_summary, "recordingStorage")),
         attrs_fn=lambda d: {
