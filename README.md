@@ -1,8 +1,8 @@
 <img src="https://raw.githubusercontent.com/rapmarz16/starpilot-homeassistant/master/assets/icon.svg" width="64" height="64" alt="StarPilot Home Assistant (Unofficial)">
 
-# StarPilot for Home Assistant (Unofficial — Public Beta)
+# StarPilot for Home Assistant (Unofficial)
 
-> **Unofficial community integration (Public Beta)** — not affiliated with, endorsed by, or maintained by StarPilotHQ or comma.ai. The StarPilot name, Galaxy branding, and logo assets belong to their respective owners and are excluded from this repository's MIT License (see [`NOTICE`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/NOTICE) and [`LICENSE`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/LICENSE)).
+> **Unofficial community integration** — not affiliated with, endorsed by, or maintained by StarPilotHQ or comma.ai. The StarPilot name, Galaxy branding, and logo assets belong to their respective owners and are excluded from this repository's MIT License (see [`NOTICE`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/NOTICE) and [`LICENSE`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/LICENSE)).
 
 An unofficial custom Home Assistant integration (HACS / HA Marketplace ready) for **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** running on comma.ai hardware (comma 3, 3X, and comma four).
 
@@ -129,7 +129,7 @@ Open **Configure** on your StarPilot integration entry to customize:
 
 ---
 
-## Beta Feedback & Troubleshooting
+## Feedback & Troubleshooting
 
 - Found a bug? Open an issue on [GitHub Issues](https://github.com/rapmarz16/starpilot-homeassistant/issues) and attach **Settings → Devices & Services → StarPilot → ⋮ → Download diagnostics** (sensitive credentials, slugs, and GPS coordinates are automatically redacted).
 - Security issue? See [`SECURITY.md`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/SECURITY.md).
