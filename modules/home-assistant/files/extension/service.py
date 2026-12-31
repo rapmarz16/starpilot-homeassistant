@@ -363,7 +363,7 @@ class _LocalGalaxyClient:
     self._origin = f"http://{host}:{port}"
     self._pool = _PersistentHttpPool(timeout=LOCAL_TIMEOUT, max_idle=GALAXY_IDLE_TTL)
     self._cookies: dict[str, str] = {}
-    self._last_auth_fail: float = 0.0
+    self._last_auth_fail: float | None = None
     self.auth_error: bool = False
 
   def close(self) -> None:
@@ -389,7 +389,7 @@ class _LocalGalaxyClient:
   def _bootstrap_session(self, password: str | None) -> bool:
     """Authenticate against real StarPilot Galaxy: GET /api/auth/session, then POST /api/auth/login."""
     now = time.monotonic()
-    if now - self._last_auth_fail < 60.0:
+    if self._last_auth_fail is not None and (now - self._last_auth_fail) < 60.0:
       return False
 
     headers = {
@@ -405,6 +405,7 @@ class _LocalGalaxyClient:
         parsed = json.loads(raw.decode("utf-8")) if raw else {}
         if isinstance(parsed, dict) and parsed.get("authenticated") is True:
           self.auth_error = False
+          self._last_auth_fail = None
           return True
     except Exception as exc:
       if _is_quota_error(exc):
@@ -439,6 +440,7 @@ class _LocalGalaxyClient:
       self._store_cookies(resp_headers)
       if status == 200 and self._cookies.get("galaxy_session"):
         self.auth_error = False
+        self._last_auth_fail = None
         return True
     except Exception as exc:
       if _is_quota_error(exc):
@@ -761,7 +763,7 @@ class _HomeAssistantBridge:
     self._webhook_url: str | None = None
     self._webhook_url_error: str | None = None
     self._galaxy_password: str | None = None
-    self._last_secret_read: float = 0.0
+    self._last_secret_read: float | None = None
     self._push_interval: int = 30
     self._parked_interval: int = 900
     self._send_location: bool = True
@@ -778,9 +780,9 @@ class _HomeAssistantBridge:
     self._pending_event: str | None = None
     self._force_heavy: bool = True
     self._pending_results: list[dict[str, Any]] = []
-    self._last_push_mono: float = 0.0
-    self._last_galaxy_sync_mono: float = 0.0
-    self._last_action_followup_mono: float = 0.0
+    self._last_push_mono: float | None = None
+    self._last_galaxy_sync_mono: float | None = None
+    self._last_action_followup_mono: float | None = None
     self._backoff_until: float = 0.0
     self._consecutive_errors: int = 0
     self._post_drive_retries_left: int = 0
@@ -788,7 +790,7 @@ class _HomeAssistantBridge:
     self._last_route_id: str | None = None
     self._next_post_drive_mono: float = 0.0
 
-    self._last_success_mono: float = 0.0
+    self._last_success_mono: float | None = None
     self._status_text: str = "Not configured"
 
   def stop(self) -> None:
@@ -807,7 +809,7 @@ class _HomeAssistantBridge:
 
   def _refresh_secrets_if_due(self, context: Any, event: str, now: float) -> None:
     if (
-      self._last_secret_read > 0.0
+      self._last_secret_read is not None
       and event not in ("startup", "action")
       and (now - self._last_secret_read) < SECRET_CACHE_TTL
     ):
@@ -866,7 +868,7 @@ class _HomeAssistantBridge:
         if isinstance(data.get("started"), bool):
           prev = self._driving
           self._driving = data["started"]
-          if prev is None and self._pending_event is None and self._last_push_mono > 0:
+          if prev is None and self._pending_event is None and self._last_push_mono is not None:
             self._pending_event = "onroad" if self._driving else "offroad"
             should_wake = True
       elif event in ("location", "externalgps") and isinstance(data, dict):
@@ -883,7 +885,9 @@ class _HomeAssistantBridge:
         interval = self._push_interval if self._driving is True else self._parked_interval
         if self._pending_event and now >= self._backoff_until:
           should_wake = True
-        elif (now - self._last_push_mono) >= max(1.0, interval - TICK_TOLERANCE_SECONDS):
+        elif self._last_push_mono is None or (now - self._last_push_mono) >= max(
+          1.0, interval - TICK_TOLERANCE_SECONDS
+        ):
           self._pending_event = self._pending_event or "heartbeat"
           should_wake = True
         elif (
@@ -899,7 +903,7 @@ class _HomeAssistantBridge:
         self._status_text = self._webhook_url_error or "Set Webhook URL in Settings"
         should_wake = False
       else:
-        if self._last_success_mono > 0 and self._consecutive_errors == 0 and now >= self._backoff_until:
+        if self._last_success_mono is not None and self._consecutive_errors == 0 and now >= self._backoff_until:
           suffix = " (Galaxy auth needed)" if (self._send_galaxy_stats and self._galaxy.auth_error) else ""
           self._status_text = f"Connected · {_format_age(now - self._last_success_mono)}{suffix}"
         elif self._status_text in ("Not configured", "Connecting...") or self._status_text.startswith(("Set Webhook", "Invalid Webhook", "Use HTTPS")):
@@ -951,19 +955,21 @@ class _HomeAssistantBridge:
 
       # Prime 1 MiB/day budget: routine heartbeats send native ZeroG streams ONLY (zero loopback
       # connects!). Loopback Galaxy is queried on events + hourly parked 12V/Sentry check + 5m driving check.
-      galaxy_age = now - self._last_galaxy_sync_mono
+      galaxy_age = (
+        (now - self._last_galaxy_sync_mono) if self._last_galaxy_sync_mono is not None else None
+      )
       hourly_parked_check = (
         send_galaxy
         and not include_heavy
         and driving is False
-        and self._last_galaxy_sync_mono > 0.0
+        and galaxy_age is not None
         and galaxy_age >= PARKED_GALAXY_REFRESH_SECONDS
       )
       periodic_driving_check = (
         send_galaxy
         and not include_heavy
         and driving is True
-        and galaxy_age >= DRIVING_GALAXY_REFRESH_SECONDS
+        and (galaxy_age is None or galaxy_age >= DRIVING_GALAXY_REFRESH_SECONDS)
       )
       query_galaxy = send_galaxy and (include_heavy or hourly_parked_check or periodic_driving_check)
 
@@ -1103,7 +1109,10 @@ class _HomeAssistantBridge:
       with self._lock:
         if results:
           self._pending_results = (self._pending_results + results)[-16:]
-        if (want_followup or results) and (now_done - self._last_action_followup_mono) >= ACTION_FOLLOWUP_COOLDOWN:
+        if (want_followup or results) and (
+          self._last_action_followup_mono is None
+          or (now_done - self._last_action_followup_mono) >= ACTION_FOLLOWUP_COOLDOWN
+        ):
           self._last_action_followup_mono = now_done
           self._pending_event = "action_followup"
           self._force_heavy = want_followup

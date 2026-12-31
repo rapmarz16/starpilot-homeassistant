@@ -131,8 +131,8 @@
       "files": [
         {
           "path": "extension/service.py",
-          "size": 43138,
-          "sha256": "4ca748d765a8c680e6e23e8a738fcd4e57edda10531e4cac799acb44d1ea8b54"
+          "size": 43534,
+          "sha256": "25d5088e23c3ef3844437f6e2d0f698c5580fe00e496b75b07c63d32e2fb92e5"
         },
         {
           "path": "pictures/dashboard.png",

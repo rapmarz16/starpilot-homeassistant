@@ -111,9 +111,9 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     ) -> None:
         self.client = client
         self.entry = entry
-        self._last_heavy_sync: float = 0.0
-        self._last_voltage_check: float = 0.0
-        self._last_zerog_push_mono: float = 0.0
+        self._last_heavy_sync: float | None = None
+        self._last_voltage_check: float | None = None
+        self._last_zerog_push_mono: float | None = None
         self._zerog_push_generation: int = 0
         self._zerog_push_interval: int = DEFAULT_ACTIVE_SCAN_INTERVAL
         self._zerog_parked_interval: int = 900
@@ -130,7 +130,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._consecutive_auth_errors: int = 0
         self._tick_optional_conn_errors: int = 0
         self._tick_rate_limited: bool = False
-        self._last_error_log_mono: float = 0.0
+        self._last_error_log_mono: float | None = None
         self._has_logged_offline: bool = False
         self._has_logged_low_voltage: bool = False
         self._software_followup_task: asyncio.Task[Any] | None = None
@@ -241,7 +241,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     @property
     def _zerog_push_is_fresh(self) -> bool:
         return (
-            self._last_zerog_push_mono > 0.0
+            self._last_zerog_push_mono is not None
             and (time.monotonic() - self._last_zerog_push_mono) < self.zerog_stale_timeout
         )
 
@@ -743,7 +743,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     def _log_rate_limited_warning(self, msg: str, *args: Any) -> None:
         now = time.monotonic()
         if (
-            self._last_error_log_mono == 0.0
+            self._last_error_log_mono is None
             or (now - self._last_error_log_mono) >= _ERROR_LOG_COOLDOWN_SECONDS
         ):
             _LOGGER.warning(msg, *args)
@@ -844,14 +844,12 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         # ZeroG push mode: skip direct polling whenever pushes are fresh (zero Firestar Link load).
         push_gen = self._zerog_push_generation
         if self.is_zerog_mode:
-            now_mono = time.monotonic()
-            push_age = now_mono - self._last_zerog_push_mono
             if self._zerog_push_is_fresh:
                 self.update_interval = timedelta(seconds=max(self.active_scan_interval, 60))
                 return self._cached
             if self.client is None:
                 self.update_interval = timedelta(seconds=60)
-                if self._last_zerog_push_mono > 0.0 and push_age >= self.zerog_stale_timeout:
+                if self._last_zerog_push_mono is not None:
                     return self._mark_offline("ZeroG check-in timed out")
                 return self._cached
 
@@ -873,7 +871,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
                     self._cached.device_name,
                     err,
                 )
-                if self._last_zerog_push_mono > 0.0 and not self._zerog_push_is_fresh:
+                if self._last_zerog_push_mono is not None and not self._zerog_push_is_fresh:
                     return self._mark_offline("ZeroG check-in timed out (fallback auth failed)")
                 self.update_interval = timedelta(seconds=max(self.offline_scan_interval, 120))
                 return self._cached
@@ -921,7 +919,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
                     self._cached.device_name,
                     err,
                 )
-                if self._last_zerog_push_mono > 0.0 and not self._zerog_push_is_fresh:
+                if self._last_zerog_push_mono is not None and not self._zerog_push_is_fresh:
                     return self._mark_offline("ZeroG check-in timed out (fallback auth failed)")
                 return self._cached
             return self._handle_auth_error(err)
@@ -1026,6 +1024,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             force_full
             or need_post_drive_sync
             or mode != PARKED_MODE_PAUSE
+            or self._last_voltage_check is None
             or (now_mono - self._last_voltage_check) >= PAUSE_VOLTAGE_CHECK_INTERVAL
         )
 
@@ -1123,7 +1122,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
 
         heavy_due = (
             force_full
-            or self._last_heavy_sync == 0.0
+            or self._last_heavy_sync is None
             or (now_mono - self._last_heavy_sync) >= self.heavy_scan_interval
         )
         if heavy_due:

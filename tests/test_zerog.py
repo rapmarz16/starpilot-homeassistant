@@ -608,7 +608,7 @@ async def test_ha_zerog_webhook_validation_hybrid_failover_queue_and_reconfigure
         assert coord.data.vehicle_state == STATE_DRIVING
 
         # M5: Fallback auth error in ZeroG mode does NOT raise ConfigEntryAuthFailed!
-        coord._last_zerog_push_mono = 0.0
+        coord._last_zerog_push_mono = None
         failing_client.async_get_device_state = AsyncMock(
             side_effect=StarPilotAuthError("stale fallback pass")
         )
@@ -857,6 +857,26 @@ async def test_zerog_pass2_regressions_prime_budget_projections_safety_and_cloud
         assert svc._valid_webhook_url("http://0x08080808/api/webhook/x")[0] is None
         assert svc._valid_webhook_url("http://172.32.0.1/api/webhook/x")[0] is None
         assert svc._valid_webhook_url("http://100.64.1.5:8123/api/webhook/x")[0] is not None
+
+        # Fresh-boot monotonic regression (e.g., comma device or fresh Linux VM at uptime < 60s):
+        # _bootstrap_session must NOT be gated by a 0.0 sentinel, and coordinator staleness works with negative offset.
+        fresh_client = svc._LocalGalaxyClient("127.0.0.1", 8082)
+        orig_monotonic = svc.time.monotonic
+        try:
+            svc.time.monotonic = lambda: 12.5
+            called_auth: list[str] = []
+
+            def _fake_auth_req(
+                scheme: str, host: str, port: int, method: str, path: str, **kwargs: Any
+            ) -> tuple[int, dict[str, Any], bytes]:
+                called_auth.append(path)
+                return 200, {}, b'{"authenticated": true}'
+
+            fresh_client._pool.request = _fake_auth_req  # type: ignore[assignment]
+            assert fresh_client._bootstrap_session(None) is True
+            assert called_auth == ["/api/auth/session"]
+        finally:
+            svc.time.monotonic = orig_monotonic
 
         # H3: Software 409 warmup sleeps and succeeds on retry
         galaxy = svc._LocalGalaxyClient("127.0.0.1", 8082)
