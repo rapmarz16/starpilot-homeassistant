@@ -326,6 +326,7 @@ async def test_dashboard_layout_symmetry_and_yaml_parity() -> None:
 
     for view in (generated_view, yaml_view):
         sections = view["sections"]
+        assert "/starpilot/logo.png" in sections[0]["cards"][0]["content"]
         assert [s.get("column_span", 1) for s in sections] == expected_spans
         assert [s["cards"][0]["heading"] for s in sections[1:]] == expected_headings
         # Row 1 Left gauges use All-Time engagement & AOL

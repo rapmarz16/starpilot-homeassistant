@@ -79,7 +79,7 @@ CAMERA_CAPTURE_COOLDOWN: Final = 60.0  # Minimum seconds between parked camera c
 MAX_IMAGE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JPEG responses
 MAX_JSON_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JSON responses
 MAX_WEBHOOK_BYTES: Final = 512 * 1024  # 512 KiB safety cap on incoming ZeroG webhook JSON
-ZEROG_STALE_MIN_SECONDS: Final = 900.0  # Grace window before marking a silent ZeroG car offline
+ZEROG_STALE_MIN_SECONDS: Final = 180.0  # Minimum grace window before marking a silent ZeroG car offline
 ZEROG_COMMAND_TTL_SECONDS: Final = 900.0  # Expire queued ZeroG commands after 15 min
 MAX_ZEROG_QUEUED_COMMANDS: Final = 16  # Bound queued ZeroG commands per car
 

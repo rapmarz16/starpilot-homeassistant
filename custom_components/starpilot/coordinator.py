@@ -226,12 +226,8 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     def zerog_stale_timeout(self) -> float:
         """State-aware seconds without a ZeroG push before marking offline or polling fallback."""
         if self._cached.vehicle_state == STATE_DRIVING:
-            return max(float(self._zerog_push_interval) * 4.0, 180.0)
-        return max(
-            float(self._zerog_parked_interval) * 2.5,
-            float(self.parked_scan_interval) * 2.5,
-            ZEROG_STALE_MIN_SECONDS,
-        )
+            return max(float(self._zerog_push_interval) * 4.0, ZEROG_STALE_MIN_SECONDS)
+        return max(float(self._zerog_parked_interval) * 1.5, ZEROG_STALE_MIN_SECONDS)
 
     @property
     def zerog_command_ttl(self) -> float:

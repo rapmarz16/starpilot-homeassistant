@@ -56,7 +56,7 @@ views:
             grid_options:
               columns: full
             content: >
-              ## <ha-icon icon="starpilot:logo"></ha-icon> StarPilot Galaxy
+              ## <img src="/starpilot/logo.png" alt="StarPilot" width="28" height="28" style="vertical-align: -6px; margin-right: 6px;"> StarPilot Galaxy
 
               **Status:** {{ states('sensor.starpilot_vehicle_state') | title }}
               · **Link:** {{ 'Online' if is_state('binary_sensor.starpilot_online', 'on') else 'Offline' }}

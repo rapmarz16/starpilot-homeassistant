@@ -25,6 +25,7 @@ DASHBOARD_TITLE = "StarPilot"
 DASHBOARD_ICON = "starpilot:logo"
 ICON_JS_URL_PATH = "/starpilot/starpilot-icons.js"
 ICON_JS_EXTRA_URL = f"{ICON_JS_URL_PATH}?v=1"
+LOGO_IMAGE_URL_PATH = "/starpilot/logo.png"
 _FRONTEND_STATE_KEY = f"{DOMAIN}_frontend_state"
 _STATIC_REGISTERED_KEY = f"{DOMAIN}_static_registered"
 
@@ -419,7 +420,10 @@ def build_car_view(
         hero_parts.append(f"**Model:** {{{{ states('{model_id}') }}}}")
 
     safe_car_name = _escape_markdown_jinja(car_name)
-    hero_content = f'## <ha-icon icon="{DASHBOARD_ICON}"></ha-icon> {safe_car_name}'
+    hero_content = (
+        f'## <img src="{LOGO_IMAGE_URL_PATH}" alt="StarPilot" width="28" height="28" '
+        f'style="vertical-align: -6px; margin-right: 6px;"> {safe_car_name}'
+    )
     if hero_parts:
         hero_content += "\n" + " · ".join(hero_parts)
 
@@ -929,14 +933,20 @@ def async_unregister_theme(hass: HomeAssistant) -> None:
 
 
 async def async_register_icons(hass: HomeAssistant) -> None:
-    """Serve and register the `starpilot:logo` custom SVG icon for sidebar & cards."""
-    js_file = Path(__file__).parent / "static" / "starpilot-icons.js"
+    """Serve and register the `starpilot:logo` custom SVG icon and color brand logo."""
+    base_dir = Path(__file__).parent
+    js_file = base_dir / "static" / "starpilot-icons.js"
+    logo_file = base_dir / "brand" / "icon.png"
+
+    def _check_assets() -> tuple[bool, bool]:
+        return js_file.is_file(), logo_file.is_file()
+
     exec_job = getattr(hass, "async_add_executor_job", None)
     if callable(exec_job):
-        exists = await exec_job(js_file.is_file)
+        has_js, has_logo = await exec_job(_check_assets)
     else:
-        exists = js_file.is_file()
-    if not exists:
+        has_js, has_logo = _check_assets()
+    if not has_js and not has_logo:
         return
 
     http = getattr(hass, "http", None)
@@ -944,13 +954,27 @@ async def async_register_icons(hass: HomeAssistant) -> None:
         if hasattr(http, "async_register_static_paths"):
             from homeassistant.components.http import StaticPathConfig
 
-            await http.async_register_static_paths(
-                [StaticPathConfig(ICON_JS_URL_PATH, str(js_file), cache_headers=True)]
-            )
-            hass.data[_STATIC_REGISTERED_KEY] = True
+            configs: list[Any] = []
+            if has_js:
+                configs.append(
+                    StaticPathConfig(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
+                )
+            if has_logo:
+                configs.append(
+                    StaticPathConfig(LOGO_IMAGE_URL_PATH, str(logo_file), cache_headers=True)
+                )
+            if configs:
+                await http.async_register_static_paths(configs)
+                hass.data[_STATIC_REGISTERED_KEY] = True
         elif hasattr(http, "register_static_path"):
-            http.register_static_path(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
+            if has_js:
+                http.register_static_path(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
+            if has_logo:
+                http.register_static_path(LOGO_IMAGE_URL_PATH, str(logo_file), cache_headers=True)
             hass.data[_STATIC_REGISTERED_KEY] = True
+
+    if not has_js:
+        return
 
     try:
         from homeassistant.components import frontend

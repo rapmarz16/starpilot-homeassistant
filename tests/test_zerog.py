@@ -614,11 +614,15 @@ async def test_ha_zerog_webhook_validation_hybrid_failover_queue_and_reconfigure
         )
         await coord._async_update_data()  # Must not raise!
 
-        # M6: Driving staleness is short (180s), parked staleness adapts to parked_interval (1200 * 2.5 = 3000s)
+        # M6: Driving staleness is short (180s), parked staleness tracks ZeroG parked_interval (1.5x, min 180s)
         coord._cached.vehicle_state = STATE_DRIVING
         assert coord.zerog_stale_timeout == 180.0
         coord._cached.vehicle_state = STATE_PARKED
-        assert coord.zerog_stale_timeout == 3000.0
+        assert coord.zerog_stale_timeout == 1800.0
+        # Short ZeroG parked_interval is honored directly (not clamped by unused polling parked_scan_interval)
+        coord._zerog_parked_interval = 120
+        assert coord.zerog_stale_timeout == 180.0
+        coord._zerog_parked_interval = 1200
 
         # Oversized payload rejected with 413
         big_resp = await _handle_zerog_webhook(
