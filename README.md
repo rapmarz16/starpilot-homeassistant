@@ -80,16 +80,51 @@ Connects directly to **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** v
 **Manual alternative:** Open **HACS** (or **Settings → Marketplace** in HA 2026.11+) and add `https://github.com/rapmarz16/starpilot-homeassistant` as a custom **Integration** repository, then download it.
 <!-- ha-marketplace:exclude-end -->
 
+### Choosing a Connection Method
+
+Not sure which connection option fits your network? Start with this quick decision guide:
+
+- **Have Nabu Casa Cloud, Tailscale (on both HA and comma), or public HTTPS for HA — and on StarPilot `testing`?**
+  - Pick **ZeroG Push** *(recommended)* for instant drive/park updates with zero Firestar Link polling.
+  - Want **parked camera snapshots, Sentry JPEG photos, and instant remote commands** too? Pair ZeroG with a fallback (**ZeroG + Local LAN / Tailscale / Firestar Link**).
+- **Home Assistant is local-only** *(no Nabu Casa, no Tailscale, no public HTTPS)* **and you want live tracking away from home — or you're on StarPilot `stable`?**
+  - Pick **Firestar Link**. Home Assistant initiates outbound HTTPS to `galaxy.firestar.link`, so HA never needs to be exposed externally. *(Trade-off: polling instead of instant ZeroG push, no Galaxy Home status card, and routine polls traverse Firestar's relay.)*
+- **Both HA and your comma share a Tailscale tailnet (no ZeroG / on StarPilot `stable`)?**
+  - Pick **Tailscale IPv4** for private, WireGuard-encrypted direct polling from anywhere without touching Firestar's relay.
+- **Only want updates at home in the driveway/garage (100% local, zero cloud)?**
+  - Pick **Local LAN** (or **ZeroG Push** pointed at your local HA LAN IP — silent while away, syncs automatically once the car reconnects to home Wi-Fi).
+
+#### Method Comparison & Trade-Offs
+
+| Criteria | ZeroG Push (Pure) | ZeroG + Fallback (Hybrid) | Firestar Link (Polling) | Tailscale IPv4 (Polling) | Local LAN (Polling) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **StarPilot branch** | `testing` (ZeroG) | `testing` (ZeroG) | Any (`stable` / `testing`) | Any (`stable` / `testing`) | Any (`stable` / `testing`) |
+| **HA must be reachable by comma?** | **Yes** — via Nabu Casa Cloudhook, shared Tailscale tailnet, public HTTPS, or home LAN (driveway only) | **Yes** (same as Pure ZeroG) | **No** — HA polls outbound; works behind any private LAN/NAT | **No** — HA polls outbound over your shared Tailnet | **No** — home Wi-Fi subnet only |
+| **Works away from home (cellular)?** | Yes *(with Nabu Casa, Tailscale, or public HTTPS)* | Yes *(with Nabu Casa, Tailscale, or public HTTPS)* | **Yes, out of the box** | **Yes** *(over Tailscale)* | **No** *(home Wi-Fi only)* |
+| **Where setup happens** | HA **+** direct local Galaxy connection *(StarPilot blocks ZeroG installs over `firestar.link`)* | HA **+** direct local Galaxy connection | **HA only** *(nothing to install on comma)* | **HA only** *(comma + HA on same Tailnet)* | **HA only** *(same home Wi-Fi)* |
+| **How updates arrive** | **Instant push** (~1–2s on drive start/park + periodic heartbeat) | **Instant push** (~1–2s); fallback idle while pushes are fresh | **HA polls** (`30s` driving / `10m` parked default) | **HA polls** (`30s` driving / `10m` parked default) | **HA polls** while on home Wi-Fi |
+| **Load on Firestar Link relay** | **Zero** | **Near-zero** *(only on-demand snapshots/commands if using Firestar fallback)* | Every poll & command | **Zero** | **Zero** |
+| **HA → comma actions** *(nav, Sentry toggles, updates)* | **Queued** until next check-in (`≤30s` driving, `≤15m` parked) or manual Sync | **Immediate** when fallback reachable; auto-queues via ZeroG otherwise | **Immediate** | **Immediate** | **Immediate** *(when on home Wi-Fi)* |
+| **Parked camera snapshots & Sentry JPEG photos** | Not included *(counts/metadata only — stays under Prime's 1 MiB/day ZeroG meter)* | **Full support** | **Full support** | **Full support** | **Full support** |
+| **12V battery & Prime data impact** | **Lowest** (~630 KiB/day parked via native heartbeats + hourly local Galaxy check) | **Lowest** *(same as Pure ZeroG unless capturing snapshots)* | Light *(battery-safe / pause mode + low-12V backoff)* | Light *(battery-safe / pause mode + low-12V backoff)* | Light *(home Wi-Fi only)* |
+| **Galaxy Home status card & Sync button** | **Yes** | **Yes** | No | No | No |
+
+> **Switching later is painless:** You can start with Firestar Link or Local LAN today and switch to ZeroG (or add/remove a fallback) anytime via **Settings → Devices & Services → StarPilot → ⋮ → Reconfigure** without losing your entities or history.
+
+---
+
 ### Connection Setup
 After installing, restart Home Assistant. Go to **Settings → Devices & Services → Add Integration** and search for **StarPilot**.
 
 1. **ZeroG Module (Recommended — Real-Time Push, StarPilot `testing`)**:
-   - *Note:* ZeroG is currently available on StarPilot **`testing`**. If you're on StarPilot **`stable`**, use Firestar Link, Local LAN, or Tailscale below (you can switch an existing car to ZeroG later via **Reconfigure** without losing history).
-   - Choose **ZeroG Module (Real-time push, StarPilot testing) — Recommended** in Home Assistant, copy the generated **Webhook URL** (automatically creates a public HTTPS Nabu Casa Cloudhook when Home Assistant Cloud is signed in, or uses your direct HTTPS / Tailscale / local LAN URL), and click **Submit** first so Home Assistant activates the webhook. *(You can view your Webhook URL anytime later via **Reconfigure → ZeroG**.)*
-   - On your comma's **Galaxy** web UI, go to **ZeroG → Sources → Add Source** and enter `rapmarz16/starpilot-homeassistant`.
-   - Install & enable **Home Assistant Bridge**, then open **ZeroG → Installed → Home Assistant Bridge → Settings** and paste your **Home Assistant Webhook URL** (stored privately on your comma; HTTPS is required outside local/Tailscale networks; loopback Galaxy authenticates automatically on most setups).
-   - *Optional:* Pair ZeroG with a direct fallback (**Local LAN**, **Tailscale**, or **Firestar Link**) if you also want instant parked camera snapshots and immediate on-demand commands between check-ins. In **ZeroG → Settings**, parked OTA software installs are off by default (`Allow Parked Software Updates from HA`) — both ZeroG and hybrid fallback honor this opt-in toggle. Routine parked heartbeats send lightweight native telemetry (default every `15 min`) with hourly local Galaxy 12V/Sentry snapshots so 24/7 parked devices stay well within comma Prime's 1 MiB/day ZeroG service budget.
+   - *Prerequisite:* Your comma must be able to reach your Home Assistant webhook URL — either via **Nabu Casa Cloud** (auto-generated HTTPS Cloudhook, no open router ports), a **shared Tailscale tailnet** (`http://100.x.x.x:8123/...`), a **public HTTPS reverse proxy / tunnel**, or **local home LAN** (for home Wi-Fi sync only). If HA isn't reachable remotely and you want away-from-home tracking, use **Firestar Link** below.
+   - *Note:* ZeroG is currently available on StarPilot **`testing`**. If you're on StarPilot **`stable`**, use Firestar Link, Local LAN, or Tailscale below.
+   - Choose **ZeroG Module (Real-time push, StarPilot testing) — Recommended** in Home Assistant, copy the generated **Webhook URL**, and click **Submit** first so Home Assistant activates the webhook. *(You can view your Webhook URL anytime later via **Reconfigure → ZeroG**.)*
+   - Open your comma's **Galaxy** web UI over a **direct local connection** (same Wi-Fi, hotspot, or direct Tailscale IP — *not* `Remote · firestar.link`, as StarPilot intentionally blocks ZeroG module installs and secret edits over the remote relay). Go to **ZeroG → Sources → Add Source** and enter `rapmarz16/starpilot-homeassistant`.
+   - Install & enable **Home Assistant Bridge**, then open **ZeroG → Installed → Home Assistant Bridge → Settings** and paste your **Home Assistant Webhook URL** (stored privately on your comma; HTTPS is required outside local/Tailscale networks; loopback Galaxy authenticates automatically on most setups). Tap **Sync to Home Assistant** on the Galaxy Home page to verify `Connected · just now`.
+   - *Optional:* Pair ZeroG with a direct fallback (**Local LAN**, **Tailscale**, or **Firestar Link**) if you also want instant parked camera snapshots, Sentry JPEG photos, and immediate on-demand commands between check-ins. In **ZeroG → Settings**, parked OTA software installs are off by default (`Allow Parked Software Updates from HA`) — both ZeroG and hybrid fallback honor this opt-in toggle. Routine parked heartbeats send lightweight native telemetry (default every `15 min`) with hourly local Galaxy 12V/Sentry snapshots so 24/7 parked devices stay well within comma Prime's 1 MiB/day ZeroG service budget.
 2. **Firestar Link (`galaxy.firestar.link`)**:
+   - Best if your Home Assistant is local-only (no Nabu Casa / Tailscale / public HTTPS) and you still want away-from-home telemetry, or if you're on StarPilot `stable`.
    - The URL field is pre-filled with `https://galaxy.firestar.link/`. Append your 16-character Galaxy slug (or paste your full Firestar Link URL or bare 16-character slug) and enter your Galaxy password.
 3. **Local LAN (`galaxy.local` or private RFC1918 LAN IP)**:
    - Enter `galaxy.local` or your comma's private LAN IPv4 address (`10.x.x.x`, `172.16–31.x.x`, `192.168.x.x`) on port `8082`. Password is optional if not enabled in Galaxy. *(Note: Local LAN connects over unencrypted HTTP on your home network.)*
