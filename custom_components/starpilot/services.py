@@ -198,7 +198,7 @@ def async_register_services(hass: HomeAssistant) -> None:
 
         for coordinator in coordinators:
             try:
-                await coordinator.client.async_set_navigation_destination(
+                await coordinator.async_set_navigation_destination(
                     name=name,
                     latitude=latitude,
                     longitude=longitude,
@@ -208,30 +208,26 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError(
                     f"Failed to send destination to {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_refresh_navigation()
 
     async def handle_clear_destination(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
         for coordinator in coordinators:
             try:
-                await coordinator.client.async_clear_navigation_destination()
+                await coordinator.async_clear_navigation_destination()
             except StarPilotError as err:
                 raise HomeAssistantError(
                     f"Failed to clear destination on {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_refresh_navigation()
 
     async def handle_check_updates(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))
         for coordinator in coordinators:
             try:
-                await coordinator.client.async_software_action("check")
+                await coordinator.async_software_action("check")
             except StarPilotError as err:
                 raise HomeAssistantError(
                     f"Failed to check updates on {coordinator.data.device_name}: {err}"
                 ) from err
-            await coordinator.async_refresh_software()
-            coordinator.schedule_software_followup_refreshes()
 
     async def handle_refresh(call: ServiceCall) -> None:
         coordinators = _resolve_coordinators(hass, call.data.get(ATTR_DEVICE_ID))

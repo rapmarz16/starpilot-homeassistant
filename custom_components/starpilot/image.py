@@ -98,8 +98,15 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
         self._fetch_lock = asyncio.Lock()
 
     @property
+    def available(self) -> bool:
+        """Require a direct client (or already-cached bytes) to serve Sentry photos."""
+        return self.coordinator.client is not None or self._cached_bytes is not None
+
+    @property
     def image_last_updated(self) -> datetime | None:
-        """Return stable timestamp of the latest Sentry image (None if unknown)."""
+        """Return stable timestamp of the latest Sentry image (None if unknown or unfetchable)."""
+        if not self.available:
+            return None
         latest = _latest_event_with_image(self.coordinator.data)
         if latest is not None and latest[2] is not None:
             return latest[2]
@@ -147,6 +154,8 @@ class StarPilotLatestSentryImage(StarPilotEntity, ImageEntity):
 
         if not (self.coordinator.data and self.coordinator.data.online):
             # Never serve a previous event's photo under a newer event_id.
+            return None
+        if self.coordinator.client is None:
             return None
 
         async with self._fetch_lock:

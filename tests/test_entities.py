@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -94,6 +95,26 @@ def _fake_coordinator(data: StarPilotData, *, voltage_fresh: bool = True) -> Sim
         async_get_sentry_image=AsyncMock(return_value=b"\xff\xd8\xffSENTRY"),
         async_capture_camera_snapshot=AsyncMock(return_value=b"\xff\xd8\xffSNAP"),
     )
+    async def _sw_action(action: str, *, branch: str | None = None) -> None:
+        await client.async_software_action(action, branch=branch)
+        await coord.async_refresh_software()
+        coord.schedule_software_followup_refreshes()
+
+    async def _set_nav(
+        *, name: str, latitude: float, longitude: float, address: str | None = None
+    ) -> None:
+        await client.async_set_navigation_destination(
+            name=name, latitude=latitude, longitude=longitude, address=address
+        )
+        await coord.async_refresh_navigation()
+
+    async def _clear_nav() -> None:
+        await client.async_clear_navigation_destination()
+        await coord.async_refresh_navigation()
+
+    async def _set_sentry(alert_type: str, enabled: bool) -> dict[str, Any]:
+        return await client.async_set_sentry_alert(alert_type, enabled)
+
     coord = SimpleNamespace(
         entry=ConfigEntry(unique_id="starpilot_AbCdEfGh12345678", title="My Civic"),
         data=data,
@@ -103,6 +124,10 @@ def _fake_coordinator(data: StarPilotData, *, voltage_fresh: bool = True) -> Sim
         async_request_full_refresh=AsyncMock(),
         async_refresh_software=AsyncMock(),
         async_refresh_navigation=AsyncMock(),
+        async_software_action=_sw_action,
+        async_set_navigation_destination=_set_nav,
+        async_clear_navigation_destination=_clear_nav,
+        async_set_sentry_alert=_set_sentry,
         schedule_software_followup_refreshes=lambda *args, **kwargs: None,
         async_set_updated_data=lambda d: setattr(coord, "data", d),
     )

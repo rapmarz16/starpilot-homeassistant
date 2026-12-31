@@ -1,0 +1,11 @@
+* text=auto
+*.py text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+modules/** text eol=lf
+modules/**/*.png binary
+modules/**/*.jpg binary
+assets/*.png binary
+assets/*.svg text eol=lf

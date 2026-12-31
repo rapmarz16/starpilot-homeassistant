@@ -177,13 +177,9 @@ class StarPilotSoftwareUpdateEntity(StarPilotEntity, UpdateEntity):
             )
         action = "install" if updater.get("finalizedUpdateReady") else "update"
         try:
-            await self.coordinator.client.async_software_action(
-                action, branch=str(branch)
-            )
+            await self.coordinator.async_software_action(action, branch=str(branch))
         except StarPilotError as err:
             raise HomeAssistantError(f"Failed to start StarPilot update: {err}") from err
-        await self.coordinator.async_refresh_software()
-        self.coordinator.schedule_software_followup_refreshes()
 
 
 class StarPilotAgnosUpdateEntity(StarPilotEntity, UpdateEntity):

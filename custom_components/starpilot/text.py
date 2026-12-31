@@ -60,19 +60,18 @@ class StarPilotSendDestinationText(StarPilotEntity, TextEntity):
         cleaned = value.strip()
         if not cleaned:
             try:
-                await self.coordinator.client.async_clear_navigation_destination()
+                await self.coordinator.async_clear_navigation_destination()
             except StarPilotError as err:
                 raise HomeAssistantError(
                     f"Unable to clear navigation destination: {err}"
                 ) from err
-            await self.coordinator.async_refresh_navigation()
             return
 
         resolved = await async_resolve_destination_query(
             self.hass, cleaned, coordinator=self.coordinator
         )
         try:
-            await self.coordinator.client.async_set_navigation_destination(
+            await self.coordinator.async_set_navigation_destination(
                 name=resolved.name,
                 latitude=resolved.latitude,
                 longitude=resolved.longitude,
@@ -82,4 +81,3 @@ class StarPilotSendDestinationText(StarPilotEntity, TextEntity):
             raise HomeAssistantError(
                 f"Unable to send destination '{resolved.name}': {err}"
             ) from err
-        await self.coordinator.async_refresh_navigation()

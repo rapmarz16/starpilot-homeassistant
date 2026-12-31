@@ -513,13 +513,19 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:harddisk",
-        value_fn=lambda d: _storage_percent(_dict(d.system_summary, "storage")),
+        value_fn=lambda d: (
+            d.native_storage_used_percent
+            if d.storage_source == "native" and d.native_storage_used_percent is not None
+            else _storage_percent(_dict(d.system_summary, "storage"))
+            if _dict(d.system_summary, "storage")
+            else d.native_storage_used_percent
+        ),
         attrs_fn=lambda d: {
             "used_gib": st.get("usedGiB"),
             "free_gib": st.get("freeGiB"),
             "total_gib": st.get("totalGiB"),
         }
-        if (st := _dict(d.system_summary, "storage"))
+        if d.storage_source != "native" and (st := _dict(d.system_summary, "storage"))
         else None,
     ),
     StarPilotSensorEntityDescription(
@@ -649,27 +655,41 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         suggested_display_precision=0,
         icon="mdi:shield-car",
         value_fn=lambda d: (
-            len(d.sentry_events["events"])
+            _int_or_none(d.sentry_events.get("totalCount"))
+            if d.sentry_events.get("totalCount") is not None
+            else len(d.sentry_events["events"])
             if isinstance(d.sentry_events.get("events"), list)
             else None
         ),
         attrs_fn=lambda d: {
             "storage_bytes": d.sentry_events.get("storageBytes"),
             "capacity": d.sentry_events.get("capacity"),
-            "warnings": sum(
-                1
-                for e in (d.sentry_events.get("events") or [])
-                if isinstance(e, dict) and e.get("kind") == "warning"
+            "warnings": (
+                _int_or_none(d.sentry_events.get("warningCount"))
+                if d.sentry_events.get("warningCount") is not None
+                else sum(
+                    1
+                    for e in (d.sentry_events.get("events") or [])
+                    if isinstance(e, dict) and e.get("kind") == "warning"
+                )
             ),
-            "alarms": sum(
-                1
-                for e in (d.sentry_events.get("events") or [])
-                if isinstance(e, dict) and e.get("kind") == "alarm"
+            "alarms": (
+                _int_or_none(d.sentry_events.get("alarmCount"))
+                if d.sentry_events.get("alarmCount") is not None
+                else sum(
+                    1
+                    for e in (d.sentry_events.get("events") or [])
+                    if isinstance(e, dict) and e.get("kind") == "alarm"
+                )
             ),
-            "battery_events": sum(
-                1
-                for e in (d.sentry_events.get("events") or [])
-                if isinstance(e, dict) and e.get("kind") == "battery"
+            "battery_events": (
+                _int_or_none(d.sentry_events.get("batteryCount"))
+                if d.sentry_events.get("batteryCount") is not None
+                else sum(
+                    1
+                    for e in (d.sentry_events.get("events") or [])
+                    if isinstance(e, dict) and e.get("kind") == "battery"
+                )
             ),
         }
         if d.sentry_events

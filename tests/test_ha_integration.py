@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,10 +15,15 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa
 
 from custom_components.starpilot.const import (  # noqa: E402
     CONF_CONNECTION_MODE,
+    CONF_DEVICE_NAME,
+    CONF_FALLBACK_MODE,
     CONF_FIRESTAR_URL,
     CONF_PASSWORD,
+    CONF_WEBHOOK_ID,
     CONN_FIRESTAR,
+    CONN_ZEROG,
     DOMAIN,
+    FALLBACK_NONE,
     SERVICE_CAPTURE_SNAPSHOT,
     SERVICE_CHECK_UPDATES,
     SERVICE_CLEAR_DESTINATION,
@@ -140,3 +146,69 @@ async def test_real_ha_setup_entities_services_diagnostics_and_unload(
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert not hass.services.has_service(DOMAIN, SERVICE_SEND_DESTINATION)
+
+
+async def test_real_ha_zerog_setup_webhook_and_unload(
+    hass: HomeAssistant,
+    hass_client_no_auth: Any,
+) -> None:
+    """Verify ZeroG pure-push entry registers real HA webhook, ingests HTTP POST, and unregisters on unload."""
+    webhook_id = "e" * 64
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="starpilot_zerog_realha01",
+        title="ZeroG Sedan",
+        data={
+            CONF_CONNECTION_MODE: CONN_ZEROG,
+            CONF_WEBHOOK_ID: webhook_id,
+            CONF_DEVICE_NAME: "ZeroG Sedan",
+            CONF_FALLBACK_MODE: FALLBACK_NONE,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data
+    assert coordinator.client is None
+    assert coordinator.data.online is False
+
+    # POST directly to Home Assistant's real /api/webhook/{webhook_id} HTTP endpoint
+    client = await hass_client_no_auth()
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}",
+        json={
+            "schema_version": 1,
+            "source": "zerog",
+            "event": "onroad",
+            "vehicle_state": "driving",
+            "driving": True,
+            "location": {"latitude": 37.3861, "longitude": -122.0839, "horizontalAccuracy": 5},
+            "galaxy": {
+                "device_name": "ZeroG Sedan",
+                "system_summary": SYSTEM_SUMMARY_NORMAL,
+                "drive_stats": DRIVE_STATS_RESPONSE,
+            },
+        },
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["ok"] is True
+    assert body["protocol"] == "sp_ha_bridge_v1"
+
+    await hass.async_block_till_done()
+    assert coordinator.data.online is True
+    assert coordinator.data.active_endpoint == CONN_ZEROG
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert webhook_id not in str(diag)
+
+    # Unload unregisters webhook cleanly (HA returns empty 200 instead of protocol ack)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    after = await client.post(
+        f"/api/webhook/{webhook_id}",
+        json={"schema_version": 1, "source": "zerog", "event": "heartbeat"},
+    )
+    assert (await after.text()) == ""

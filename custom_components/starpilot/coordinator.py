@@ -6,6 +6,8 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import logging
+import math
+import secrets
 import time
 from typing import Any
 
@@ -24,6 +26,7 @@ from .api import (
 )
 from .const import (
     CONF_ACTIVE_SCAN_INTERVAL,
+    CONF_CONNECTION_MODE,
     CONF_DEVICE_NAME,
     CONF_ENABLE_SENTRY_POLLING,
     CONF_HEAVY_SCAN_INTERVAL,
@@ -31,6 +34,7 @@ from .const import (
     CONF_OFFLINE_SCAN_INTERVAL,
     CONF_PARKED_POLL_MODE,
     CONF_PARKED_SCAN_INTERVAL,
+    CONN_ZEROG,
     DEFAULT_ACTIVE_SCAN_INTERVAL,
     DEFAULT_ENABLE_SENTRY_POLLING,
     DEFAULT_HEAVY_SCAN_INTERVAL,
@@ -43,6 +47,7 @@ from .const import (
     DOMAIN,
     LOW_VOLTAGE_MIN_INTERVAL,
     MAX_POST_DRIVE_RETRIES,
+    MAX_ZEROG_QUEUED_COMMANDS,
     MIN_12V_BUS_VOLTAGE,
     PARKED_MODE_HEARTBEAT_ONLY,
     PARKED_MODE_NORMAL,
@@ -55,6 +60,8 @@ from .const import (
     STATE_STANDBY,
     STATE_UNKNOWN,
     TICK_DEADLINE_SECONDS,
+    ZEROG_COMMAND_TTL_SECONDS,
+    ZEROG_STALE_MIN_SECONDS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +83,8 @@ class StarPilotData:
     last_voltage_at: float | None = None
     low_voltage_backoff: bool = False
     parked_polling_paused: bool = False
+    native_storage_used_percent: float | None = None
+    storage_source: str | None = None
 
     device_state: dict[str, Any] = field(default_factory=dict)
     system_summary: dict[str, Any] = field(default_factory=dict)
@@ -97,13 +106,20 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     def __init__(
         self,
         hass: HomeAssistant,
-        client: StarPilotGalaxyClient,
+        client: StarPilotGalaxyClient | None,
         entry: ConfigEntry,
     ) -> None:
         self.client = client
         self.entry = entry
         self._last_heavy_sync: float = 0.0
         self._last_voltage_check: float = 0.0
+        self._last_zerog_push_mono: float = 0.0
+        self._zerog_push_generation: int = 0
+        self._zerog_push_interval: int = DEFAULT_ACTIVE_SCAN_INTERVAL
+        self._zerog_parked_interval: int = 900
+        self._zerog_allow_software_updates: bool = False
+        self._zerog_commands: list[tuple[float, str, dict[str, Any]]] = []
+        self._zerog_inflight: dict[str, tuple[float, dict[str, Any]]] = {}
         self._parked_post_drive_synced: bool = False
         self._parked_drive_stats_retries: int = 0
         self._parked_ready_confirm_pending: bool = False
@@ -122,7 +138,10 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self.sentry_image: Any | None = None
 
         initial_name = entry.data.get(CONF_DEVICE_NAME) or entry.title or DEFAULT_NAME
-        self._cached = StarPilotData(device_name=initial_name)
+        self._cached = StarPilotData(
+            device_name=initial_name,
+            active_endpoint=CONN_ZEROG if self.is_zerog_mode else None,
+        )
 
         try:
             super().__init__(
@@ -199,6 +218,34 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         )
 
     @property
+    def is_zerog_mode(self) -> bool:
+        """Return True when this entry uses ZeroG push as its primary connection."""
+        return self.entry.data.get(CONF_CONNECTION_MODE) == CONN_ZEROG
+
+    @property
+    def zerog_stale_timeout(self) -> float:
+        """State-aware seconds without a ZeroG push before marking offline or polling fallback."""
+        if self._cached.vehicle_state == STATE_DRIVING:
+            return max(float(self._zerog_push_interval) * 4.0, 180.0)
+        return max(
+            float(self._zerog_parked_interval) * 2.5,
+            float(self.parked_scan_interval) * 2.5,
+            ZEROG_STALE_MIN_SECONDS,
+        )
+
+    @property
+    def zerog_command_ttl(self) -> float:
+        """Seconds a queued ZeroG command stays valid (aligned to parked check-in cadence)."""
+        return max(float(self._zerog_parked_interval) * 1.5, ZEROG_COMMAND_TTL_SECONDS)
+
+    @property
+    def _zerog_push_is_fresh(self) -> bool:
+        return (
+            self._last_zerog_push_mono > 0.0
+            and (time.monotonic() - self._last_zerog_push_mono) < self.zerog_stale_timeout
+        )
+
+    @property
     def voltage_is_fresh(self) -> bool:
         """Return True if a recent 12V battery reading is available."""
         ts = self._cached.last_voltage_at
@@ -207,8 +254,377 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     def _ha_timezone(self) -> str:
         return str(getattr(self.hass.config, "time_zone", None) or "UTC")
 
+    @staticmethod
+    def _finite_number(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        try:
+            fval = float(value)
+        except OverflowError:
+            return None
+        return fval if math.isfinite(fval) else None
+
+    @staticmethod
+    def _command_dedupe_key(command: dict[str, Any]) -> str:
+        action = str(command.get("action") or "")
+        if action == "set_sentry_alert":
+            return f"set_sentry_alert:{command.get('alert', '')}"
+        if action in ("send_destination", "clear_destination"):
+            return "navigation"
+        return action
+
+    def _purge_zerog_commands(self, dedupe_key: str) -> None:
+        """Remove queued/inflight ZeroG commands superseded by a newer direct command."""
+        self._zerog_commands = [
+            (exp, key, existing)
+            for exp, key, existing in self._zerog_commands
+            if key != dedupe_key
+        ]
+        for old_id, (_, old_cmd) in list(self._zerog_inflight.items()):
+            if self._command_dedupe_key(old_cmd) == dedupe_key:
+                self._zerog_inflight.pop(old_id, None)
+
+    def queue_zerog_command(self, command: dict[str, Any]) -> str:
+        """Queue a safe non-driving command with unique ID & proper deduplication."""
+        now = time.monotonic()
+        expires_at = now + self.zerog_command_ttl
+        dedupe_key = self._command_dedupe_key(command)
+        cmd = dict(command)
+        cmd_id = cmd.get("id")
+        if not isinstance(cmd_id, str) or not cmd_id:
+            cmd_id = secrets.token_hex(6)
+            cmd["id"] = cmd_id
+
+        self._zerog_commands = [
+            (exp, key, existing)
+            for exp, key, existing in self._zerog_commands
+            if exp > now and key != dedupe_key
+        ]
+        for old_id, (_, old_cmd) in list(self._zerog_inflight.items()):
+            if self._command_dedupe_key(old_cmd) == dedupe_key:
+                self._zerog_inflight.pop(old_id, None)
+
+        if len(self._zerog_commands) >= MAX_ZEROG_QUEUED_COMMANDS:
+            self._zerog_commands.pop(0)
+        self._zerog_commands.append((expires_at, dedupe_key, cmd))
+        return cmd_id
+
+    def drain_zerog_commands(self, *, limit: int = 8) -> list[dict[str, Any]]:
+        """Return up to `limit` unexpired queued/unacked commands without dropping overflow."""
+        now = time.monotonic()
+        self._zerog_inflight = {
+            cid: (exp, cmd)
+            for cid, (exp, cmd) in self._zerog_inflight.items()
+            if exp > now
+        }
+        ready: list[dict[str, Any]] = []
+        idempotent_actions = {
+            "send_destination",
+            "clear_destination",
+            "set_sentry_alert",
+            "check_updates",
+            "sync_now",
+        }
+        for _exp, cmd in self._zerog_inflight.values():
+            if len(ready) >= limit:
+                break
+            if cmd.get("action") in idempotent_actions:
+                ready.append(dict(cmd))
+
+        remaining: list[tuple[float, str, dict[str, Any]]] = []
+        for exp, key, cmd in self._zerog_commands:
+            if exp <= now:
+                continue
+            if len(ready) < limit:
+                ready.append(dict(cmd))
+                cid = cmd.get("id")
+                if isinstance(cid, str) and cmd.get("action") in idempotent_actions:
+                    self._zerog_inflight[cid] = (exp, dict(cmd))
+            else:
+                remaining.append((exp, key, cmd))
+        self._zerog_commands = remaining
+        return ready
+
+    def async_handle_zerog_push(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """Validate & atomically ingest a real-time push payload from the ZeroG bridge."""
+        if not isinstance(payload, dict):
+            raise ValueError("invalid_payload")
+
+        # Validate & parse fields into locals before mutating self._cached atomically.
+        galaxy = payload.get("galaxy") if isinstance(payload.get("galaxy"), dict) else {}
+
+        # Optional bridge cadence & consent metadata so HA adapts staleness, TTL, and OTA guards
+        cfg = payload.get("config")
+        new_push_iv: int | None = None
+        new_parked_iv: int | None = None
+        new_allow_sw: bool | None = None
+        if isinstance(cfg, dict):
+            pi = self._finite_number(cfg.get("push_interval"))
+            if pi is not None and 10 <= pi <= 600:
+                new_push_iv = int(pi)
+            pki = self._finite_number(cfg.get("parked_interval"))
+            if pki is not None and 60 <= pki <= 3600:
+                new_parked_iv = int(pki)
+            if isinstance(cfg.get("allow_software_updates"), bool):
+                new_allow_sw = cfg["allow_software_updates"]
+
+        # Parse vehicle state (unknown stays unknown so mid-drive restarts never fake parked)
+        galaxy_state = galaxy.get("device_state") if isinstance(galaxy.get("device_state"), dict) else None
+        raw_state = galaxy_state.get("state") if galaxy_state is not None else None
+        if raw_state not in (STATE_DRIVING, STATE_STANDBY, STATE_PARKED, STATE_UNKNOWN):
+            raw_state = payload.get("vehicle_state")
+        if raw_state not in (STATE_DRIVING, STATE_STANDBY, STATE_PARKED, STATE_UNKNOWN):
+            if isinstance(payload.get("driving"), bool):
+                raw_state = STATE_DRIVING if payload["driving"] else STATE_PARKED
+            else:
+                raw_state = STATE_UNKNOWN
+
+        # Parse optional location safely (strict finite bounds before mutation)
+        parsed_loc: dict[str, Any] | None = None
+        loc = payload.get("location")
+        if isinstance(loc, dict):
+            lat = self._finite_number(loc.get("latitude"))
+            lon = self._finite_number(loc.get("longitude"))
+            if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                parsed_loc = {"latitude": lat, "longitude": lon, "source": "zerog"}
+                acc = self._finite_number(loc.get("horizontalAccuracy"))
+                if acc is not None and 0.0 <= acc <= 100_000.0:
+                    parsed_loc["accuracy"] = int(acc)
+                bearing = self._finite_number(loc.get("bearingDeg"))
+                if bearing is not None:
+                    parsed_loc["bearing"] = bearing
+
+        # Parse native power telemetry safely
+        native_mem_pct: float | None = None
+        native_storage_pct: float | None = None
+        power = payload.get("power")
+        if isinstance(power, dict):
+            mem_val = self._finite_number(power.get("memoryUsagePercent"))
+            if mem_val is not None and 0.0 <= mem_val <= 100.0:
+                native_mem_pct = round(mem_val, 1)
+            free_val = self._finite_number(power.get("freeSpacePercent"))
+            if free_val is not None and 0.0 <= free_val <= 100.0:
+                native_storage_pct = round(max(0.0, min(100.0, 100.0 - free_val)), 1)
+
+        # --- All validation succeeded; now apply state transition atomically ---
+        now_mono = time.monotonic()
+        self._last_zerog_push_mono = now_mono
+        self._zerog_push_generation += 1
+        self._has_succeeded_once = True
+        self._consecutive_auth_errors = 0
+
+        if new_push_iv is not None:
+            self._zerog_push_interval = new_push_iv
+        if new_parked_iv is not None:
+            self._zerog_parked_interval = new_parked_iv
+        if new_allow_sw is not None:
+            self._zerog_allow_software_updates = new_allow_sw
+
+        # Acknowledge any completed/failed commands reported by the ZeroG bridge
+        cmd_results = payload.get("command_results")
+        if isinstance(cmd_results, list):
+            for entry in cmd_results:
+                if not isinstance(entry, dict):
+                    continue
+                cid = entry.get("id")
+                if isinstance(cid, str):
+                    self._zerog_inflight.pop(cid, None)
+                if entry.get("ok") is False:
+                    _LOGGER.warning(
+                        "StarPilot ZeroG command %s failed on device: %s",
+                        cid,
+                        entry.get("error", "unknown"),
+                    )
+
+        if self._has_logged_offline:
+            _LOGGER.info(
+                "StarPilot '%s' is back online via ZeroG push",
+                self._cached.device_name,
+            )
+            self._has_logged_offline = False
+
+        self._cached.online = True
+        self._cached.active_endpoint = CONN_ZEROG
+        self._cached.vehicle_state = raw_state
+        normalized_device_state = (
+            dict(galaxy_state) if galaxy_state is not None else {"maxAgeMs": 0}
+        )
+        normalized_device_state["state"] = raw_state
+        self._cached.device_state = normalized_device_state
+        self._cached.last_seen = datetime.now(UTC)
+        self._cached.parked_polling_paused = False
+        self._prev_vehicle_state = raw_state
+
+        if isinstance(galaxy.get("device_name"), str) and galaxy["device_name"].strip():
+            self._cached.device_name = galaxy["device_name"].strip()[:96]
+        if isinstance(galaxy.get("system_summary"), dict) and galaxy["system_summary"]:
+            self._apply_system_summary(dict(galaxy["system_summary"]), now_mono)
+            self._cached.native_storage_used_percent = None
+            self._cached.storage_source = "galaxy"
+        else:
+            if native_mem_pct is not None:
+                summary = dict(self._cached.system_summary)
+                mem = dict(summary.get("memory")) if isinstance(summary.get("memory"), dict) else {}
+                mem["percent"] = native_mem_pct
+                summary["memory"] = mem
+                self._cached.system_summary = summary
+            if native_storage_pct is not None:
+                self._cached.native_storage_used_percent = native_storage_pct
+                self._cached.storage_source = "native"
+
+        if isinstance(galaxy.get("drive_stats"), dict) and galaxy["drive_stats"]:
+            self._cached.drive_stats = dict(galaxy["drive_stats"])
+            route_id = self._extract_last_route_id(self._cached.drive_stats)
+            if route_id is not None:
+                self._last_synced_route_id = route_id
+        if isinstance(galaxy.get("software_status"), dict) and galaxy["software_status"]:
+            self._cached.software_status = dict(galaxy["software_status"])
+        if isinstance(galaxy.get("model_status"), dict) and galaxy["model_status"]:
+            self._cached.model_status = dict(galaxy["model_status"])
+        if isinstance(galaxy.get("map_status"), dict) and galaxy["map_status"]:
+            self._cached.map_status = dict(galaxy["map_status"])
+        if isinstance(galaxy.get("map_operation"), dict) and galaxy["map_operation"]:
+            self._cached.map_operation = dict(galaxy["map_operation"])
+        if isinstance(galaxy.get("galaxy_status"), dict) and galaxy["galaxy_status"]:
+            self._cached.galaxy_status = dict(galaxy["galaxy_status"])
+        if isinstance(galaxy.get("sentry_events"), dict) and galaxy["sentry_events"]:
+            self._cached.sentry_events = dict(galaxy["sentry_events"])
+        if isinstance(galaxy.get("sentry_notifications"), dict) and galaxy["sentry_notifications"]:
+            self._cached.sentry_notifications = dict(galaxy["sentry_notifications"])
+        if isinstance(galaxy.get("crash_reports"), dict) and galaxy["crash_reports"]:
+            self._cached.crash_reports = dict(galaxy["crash_reports"])
+
+        if isinstance(galaxy.get("navigation_status"), dict) and galaxy["navigation_status"]:
+            self._cached.navigation_status = dict(galaxy["navigation_status"])
+        if parsed_loc is not None:
+            nav = dict(self._cached.navigation_status)
+            nav["location"] = parsed_loc
+            self._cached.navigation_status = nav
+
+        voltage = self._finite_number(self._cached.system_summary.get("batteryVoltage"))
+        self._cached.low_voltage_backoff = (
+            raw_state == STATE_PARKED
+            and voltage is not None
+            and voltage > MIN_12V_BUS_VOLTAGE
+            and voltage < self.low_voltage_threshold
+        )
+
+        self.async_set_updated_data(self._cached)
+        # Only drain commands when the bridge explicitly accepts them (never on action_followup or disabled actions).
+        if payload.get("accept_commands", True) is not True:
+            return []
+        return self.drain_zerog_commands(limit=8)
+
+    async def async_set_navigation_destination(
+        self,
+        *,
+        name: str,
+        latitude: float,
+        longitude: float,
+        address: str | None = None,
+    ) -> None:
+        """Send a navigation destination immediately (direct) or fall back to ZeroG queue."""
+        if self.client is not None:
+            try:
+                await self.client.async_set_navigation_destination(
+                    name=name,
+                    latitude=latitude,
+                    longitude=longitude,
+                    address=address,
+                )
+            except (StarPilotConnectionError, StarPilotAuthError):
+                if not self.is_zerog_mode:
+                    raise
+            else:
+                self._purge_zerog_commands("navigation")
+                await self.async_refresh_navigation()
+                return
+        cmd: dict[str, Any] = {
+            "action": "send_destination",
+            "name": name,
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+        if address:
+            cmd["address"] = address
+        self.queue_zerog_command(cmd)
+
+    async def async_clear_navigation_destination(self) -> None:
+        """Clear navigation destination immediately (direct) or fall back to ZeroG queue."""
+        if self.client is not None:
+            try:
+                await self.client.async_clear_navigation_destination()
+            except (StarPilotConnectionError, StarPilotAuthError):
+                if not self.is_zerog_mode:
+                    raise
+            else:
+                self._purge_zerog_commands("navigation")
+                await self.async_refresh_navigation()
+                return
+        self.queue_zerog_command({"action": "clear_destination"})
+
+    async def async_software_action(
+        self, action: str, *, branch: str | None = None
+    ) -> None:
+        """Run a safe StarPilot updater action (honoring ZeroG OTA opt-in consent in ZeroG mode)."""
+        is_ota_mutation = action in ("update", "download", "install")
+        if self.is_zerog_mode and is_ota_mutation and not self._zerog_allow_software_updates:
+            raise StarPilotActionError(
+                "Parked software updates are disabled in ZeroG -> Home Assistant Bridge -> Settings"
+            )
+        zerog_action = {
+            "check": "check_updates",
+            "update": "update",
+            "download": "update",
+            "install": "install",
+        }.get(action, "check_updates")
+
+        if self.client is not None:
+            try:
+                if branch is not None:
+                    await self.client.async_software_action(action, branch=branch)
+                else:
+                    await self.client.async_software_action(action)
+            except (StarPilotConnectionError, StarPilotAuthError):
+                if not self.is_zerog_mode:
+                    raise
+            else:
+                self._purge_zerog_commands(zerog_action)
+                await self.async_refresh_software()
+                self.schedule_software_followup_refreshes()
+                return
+        cmd: dict[str, Any] = {"action": zerog_action}
+        if branch:
+            cmd["branch"] = branch
+        self.queue_zerog_command(cmd)
+
+    async def async_set_sentry_alert(
+        self, alert_type: str, enabled: bool
+    ) -> dict[str, Any]:
+        """Toggle a Sentry Mode alert immediately (direct) or fall back to ZeroG queue."""
+        dedupe_key = f"set_sentry_alert:{alert_type}"
+        if self.client is not None:
+            try:
+                updated = await self.client.async_set_sentry_alert(alert_type, enabled)
+            except (StarPilotConnectionError, StarPilotAuthError):
+                if not self.is_zerog_mode:
+                    raise
+            else:
+                self._purge_zerog_commands(dedupe_key)
+                return updated
+        self.queue_zerog_command(
+            {"action": "set_sentry_alert", "alert": alert_type, "enabled": enabled}
+        )
+        return {}
+
     async def async_request_full_refresh(self) -> None:
-        """Force a full refresh across all endpoints on the next update."""
+        """Force a full refresh (queues ZeroG sync_now and optionally polls direct client)."""
+        if self.is_zerog_mode:
+            self.queue_zerog_command({"action": "sync_now"})
+            if self.client is None or self._zerog_push_is_fresh:
+                return
+        if self.client is None:
+            return
         self._force_full_next = True
         self._parked_post_drive_synced = False
         self._parked_drive_stats_retries = 0
@@ -216,18 +632,28 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
 
     async def async_refresh_navigation(self) -> None:
         """Refresh only navigation status after a destination push/clear."""
+        if self.client is None:
+            return
+        push_gen = self._zerog_push_generation
         try:
             nav = await self.client.async_get_navigation_status()
         except StarPilotError:
+            return
+        if self.is_zerog_mode and self._zerog_push_generation != push_gen:
             return
         self._cached.navigation_status = nav
         self.async_set_updated_data(self._cached)
 
     async def async_refresh_software(self) -> None:
         """Refresh only software status after checking/starting an update."""
+        if self.client is None:
+            return
+        push_gen = self._zerog_push_generation
         try:
             sw = await self.client.async_get_software_status()
         except StarPilotError:
+            return
+        if self.is_zerog_mode and self._zerog_push_generation != push_gen:
             return
         self._cached.software_status = sw
         self.async_set_updated_data(self._cached)
@@ -409,11 +835,28 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         return self._cached
 
     async def _async_update_data(self) -> StarPilotData:
-        """Poll StarPilot using adaptive, battery-safe tiered intervals."""
+        """Poll StarPilot using adaptive, battery-safe tiered intervals (or monitor ZeroG pushes)."""
         force_full = self._force_full_next
         self._force_full_next = False
         self._tick_optional_conn_errors = 0
         self._tick_rate_limited = False
+
+        # ZeroG push mode: skip direct polling whenever pushes are fresh (zero Firestar Link load).
+        push_gen = self._zerog_push_generation
+        if self.is_zerog_mode:
+            now_mono = time.monotonic()
+            push_age = now_mono - self._last_zerog_push_mono
+            if self._zerog_push_is_fresh:
+                self.update_interval = timedelta(seconds=max(self.active_scan_interval, 60))
+                return self._cached
+            if self.client is None:
+                self.update_interval = timedelta(seconds=60)
+                if self._last_zerog_push_mono > 0.0 and push_age >= self.zerog_stale_timeout:
+                    return self._mark_offline("ZeroG check-in timed out")
+                return self._cached
+
+        if self.client is None:
+            return self._cached
 
         # Step 1: Tiny lightweight heartbeat probe (/api/device/state).
         # ONLY heartbeat failures mark the vehicle offline!
@@ -422,6 +865,18 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             async with asyncio.timeout(heartbeat_timeout):
                 device_state = await self.client.async_get_device_state()
         except StarPilotAuthError as err:
+            if self.is_zerog_mode:
+                # Never let a fallback client's stale password tear down ZeroG push reception,
+                # but still mark offline once ZeroG pushes have gone stale!
+                self._log_rate_limited_warning(
+                    "StarPilot '%s' optional fallback auth failed (%s); ZeroG webhook stays active",
+                    self._cached.device_name,
+                    err,
+                )
+                if self._last_zerog_push_mono > 0.0 and not self._zerog_push_is_fresh:
+                    return self._mark_offline("ZeroG check-in timed out (fallback auth failed)")
+                self.update_interval = timedelta(seconds=max(self.offline_scan_interval, 120))
+                return self._cached
             return self._handle_auth_error(err)
         except StarPilotRateLimitError as err:
             backoff = max(30.0, err.retry_after or 60.0)
@@ -433,8 +888,16 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             )
             return self._cached
         except (StarPilotConnectionError, TimeoutError) as err:
+            if self.is_zerog_mode and (
+                self._zerog_push_generation != push_gen or self._zerog_push_is_fresh
+            ):
+                return self._cached
             return self._mark_offline(str(err) or type(err).__name__)
         except StarPilotError as err:
+            if self.is_zerog_mode and (
+                self._zerog_push_generation != push_gen or self._zerog_push_is_fresh
+            ):
+                return self._cached
             self._log_rate_limited_warning(
                 "StarPilot '%s' heartbeat error (%s); preserving cached state",
                 self._cached.device_name,
@@ -442,11 +905,25 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             )
             return self._mark_offline(str(err) or type(err).__name__)
 
+        if self.is_zerog_mode and self._zerog_push_generation != push_gen:
+            return self._cached
+
         # Heartbeat succeeded -> vehicle is online!
         try:
             async with asyncio.timeout(TICK_DEADLINE_SECONDS):
-                result = await self._poll_tick(device_state, force_full=force_full)
+                result = await self._poll_tick(
+                    device_state, force_full=force_full, push_gen=push_gen
+                )
         except StarPilotAuthError as err:
+            if self.is_zerog_mode:
+                self._log_rate_limited_warning(
+                    "StarPilot '%s' optional fallback auth failed (%s); ZeroG webhook stays active",
+                    self._cached.device_name,
+                    err,
+                )
+                if self._last_zerog_push_mono > 0.0 and not self._zerog_push_is_fresh:
+                    return self._mark_offline("ZeroG check-in timed out (fallback auth failed)")
+                return self._cached
             return self._handle_auth_error(err)
         except TimeoutError:
             _LOGGER.debug(
@@ -468,9 +945,15 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         return result
 
     async def _poll_tick(
-        self, device_state: dict[str, Any], *, force_full: bool
+        self,
+        device_state: dict[str, Any],
+        *,
+        force_full: bool,
+        push_gen: int = 0,
     ) -> StarPilotData:
         """Execute one bounded coordinator poll tick after heartbeat succeeded."""
+        if self.is_zerog_mode and self._zerog_push_generation != push_gen:
+            return self._cached
         if self._has_logged_offline:
             _LOGGER.info(
                 "StarPilot '%s' is back online via %s",
@@ -671,6 +1154,8 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
     def _apply_system_summary(self, summary: dict[str, Any], now_mono: float) -> None:
         """Update cached system summary, voltage freshness timestamp, and hardware model."""
         self._cached.system_summary = summary
+        if isinstance(summary.get("storage"), dict) and summary["storage"]:
+            self._cached.storage_source = "galaxy"
         voltage = summary.get("batteryVoltage")
         if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
             self._cached.last_voltage_at = now_mono

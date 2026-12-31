@@ -90,7 +90,7 @@ class StarPilotSentryAlertSwitch(StarPilotEntity, SwitchEntity):
                 "StarPilot device is offline; Sentry alert changes require an online device"
             )
         try:
-            updated = await self.coordinator.client.async_set_sentry_alert(
+            updated = await self.coordinator.async_set_sentry_alert(
                 self.entity_description.alert_type, enabled
             )
         except StarPilotError as err:
@@ -100,7 +100,7 @@ class StarPilotSentryAlertSwitch(StarPilotEntity, SwitchEntity):
         if isinstance(updated, dict) and updated:
             self.coordinator.data.sentry_notifications = updated
             self.coordinator.async_set_updated_data(self.coordinator.data)
-        else:
+        elif self.coordinator.client is not None:
             await self.coordinator.async_request_full_refresh()
 
     async def async_turn_on(self, **kwargs: Any) -> None:

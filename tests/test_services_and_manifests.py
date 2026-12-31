@@ -53,22 +53,48 @@ def _mock_coord(name: str, entry_id: str = "entry_1") -> SimpleNamespace:
         unique_id=f"{entry_id}_camera_narrow_snapshot",
         async_capture_snapshot=AsyncMock(return_value=b"\xff\xd8\xff"),
     )
-    return SimpleNamespace(
+    client = SimpleNamespace(
+        endpoints=[GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
+        active_endpoint=GalaxyEndpoint.from_firestar(FIRESTAR_URL),
+        async_set_navigation_destination=AsyncMock(return_value={}),
+        async_clear_navigation_destination=AsyncMock(return_value={}),
+        async_software_action=AsyncMock(return_value={}),
+    )
+    coord = SimpleNamespace(
         entry=ConfigEntry(entry_id=entry_id, unique_id=entry_id, title=name),
         data=SimpleNamespace(device_name=name),
         cameras={"wide": wide_cam, "narrow": narrow_cam},
-        client=SimpleNamespace(
-            endpoints=[GalaxyEndpoint.from_firestar(FIRESTAR_URL)],
-            active_endpoint=GalaxyEndpoint.from_firestar(FIRESTAR_URL),
-            async_set_navigation_destination=AsyncMock(return_value={}),
-            async_clear_navigation_destination=AsyncMock(return_value={}),
-            async_software_action=AsyncMock(return_value={}),
-        ),
+        client=client,
         async_request_full_refresh=AsyncMock(),
         async_refresh_navigation=AsyncMock(),
         async_refresh_software=AsyncMock(),
         schedule_software_followup_refreshes=lambda *args, **kwargs: None,
     )
+
+    async def _set_nav(
+        *, name: str, latitude: float, longitude: float, address: str | None = None
+    ) -> None:
+        await client.async_set_navigation_destination(
+            name=name, latitude=latitude, longitude=longitude, address=address
+        )
+        await coord.async_refresh_navigation()
+
+    async def _clear_nav() -> None:
+        await client.async_clear_navigation_destination()
+        await coord.async_refresh_navigation()
+
+    async def _sw_action(action: str, *, branch: str | None = None) -> None:
+        if branch is not None:
+            await client.async_software_action(action, branch=branch)
+        else:
+            await client.async_software_action(action)
+        await coord.async_refresh_software()
+        coord.schedule_software_followup_refreshes()
+
+    coord.async_set_navigation_destination = _set_nav
+    coord.async_clear_navigation_destination = _clear_nav
+    coord.async_software_action = _sw_action
+    return coord
 
 
 async def test_services_require_device_id_when_multiple_cars_configured() -> None:

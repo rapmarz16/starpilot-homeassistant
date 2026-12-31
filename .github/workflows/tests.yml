@@ -23,7 +23,11 @@ jobs:
       - name: Install test dependencies
         run: pip install -r requirements_test.txt
       - name: Lint with ruff
-        run: ruff check custom_components tests
+        run: ruff check custom_components tests modules
+      - name: Validate ZeroG catalog matches committed zerog.json
+        run: |
+          python catalog.py --check
+          python -c "import pathlib, subprocess, sys; emitted = subprocess.check_output([sys.executable, 'catalog.py', '--emit']); committed = pathlib.Path('zerog.json').read_bytes(); sys.exit(0 if emitted == committed else 'zerog.json is out of date; run python catalog.py')"
       - name: Run unit tests
         run: pytest -v --ignore=tests/test_ha_integration.py
 

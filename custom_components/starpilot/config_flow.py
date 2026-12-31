@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import secrets
 from typing import Any
 
 import aiohttp
@@ -43,6 +44,7 @@ from .api import (
 )
 from .const import (
     CONF_ACTIVE_SCAN_INTERVAL,
+    CONF_CLOUDHOOK_URL,
     CONF_CONNECTION_MODE,
     CONF_DEVICE_NAME,
     CONF_ENABLE_SENTRY_POLLING,
@@ -62,9 +64,11 @@ from .const import (
     CONF_PASSWORD,
     CONF_PORT,
     CONF_SHOW_SIDEBAR_DASHBOARD,
+    CONF_WEBHOOK_ID,
     CONN_FIRESTAR,
     CONN_LOCAL,
     CONN_TAILSCALE,
+    CONN_ZEROG,
     DEFAULT_ACTIVE_SCAN_INTERVAL,
     DEFAULT_ENABLE_SENTRY_POLLING,
     DEFAULT_FIRESTAR_URL,
@@ -86,8 +90,10 @@ from .const import (
     PARKED_MODE_PAUSE,
 )
 from .geocoding import validate_geocoder_url
+from .webhook import async_delete_cloudhook, async_generate_or_create_webhook_url
 
 _LOGGER = logging.getLogger(__name__)
+ZEROG_SOURCE_SHORTHAND = "rapmarz16/starpilot-homeassistant"
 
 
 def build_endpoints_from_data(data: Mapping[str, Any]) -> list[GalaxyEndpoint]:
@@ -95,7 +101,9 @@ def build_endpoints_from_data(data: Mapping[str, Any]) -> list[GalaxyEndpoint]:
     endpoints: list[GalaxyEndpoint] = []
 
     mode = data[CONF_CONNECTION_MODE]
-    if mode == CONN_FIRESTAR:
+    if mode == CONN_ZEROG:
+        pass  # ZeroG pushes to HA's webhook; only optional direct fallback uses HTTP endpoints.
+    elif mode == CONN_FIRESTAR:
         endpoints.append(GalaxyEndpoint.from_firestar(data[CONF_FIRESTAR_URL]))
     elif mode == CONN_LOCAL:
         endpoints.append(
@@ -135,7 +143,12 @@ def build_endpoints_from_data(data: Mapping[str, Any]) -> list[GalaxyEndpoint]:
 
 def _fallback_selector(exclude_mode: str) -> SelectSelector:
     """Build selector for optional secondary connection mode."""
-    options = [SelectOptionDict(value=FALLBACK_NONE, label="None (single endpoint)")]
+    none_label = (
+        "None (ZeroG push only)"
+        if exclude_mode == CONN_ZEROG
+        else "None (single endpoint)"
+    )
+    options = [SelectOptionDict(value=FALLBACK_NONE, label=none_label)]
     if exclude_mode != CONN_FIRESTAR:
         options.append(
             SelectOptionDict(
@@ -157,10 +170,18 @@ def _prune_unused_endpoint_keys(data: dict[str, Any]) -> dict[str, Any]:
     """Return entry data stripped of stale primary/fallback keys after mode changes."""
     cleaned = dict(data)
     mode = cleaned.get(CONF_CONNECTION_MODE)
-    if mode == CONN_FIRESTAR:
+    if mode == CONN_ZEROG:
+        cleaned.pop(CONF_FIRESTAR_URL, None)
+        cleaned.pop(CONF_HOST, None)
+        cleaned.pop(CONF_PORT, None)
+    elif mode == CONN_FIRESTAR:
+        cleaned.pop(CONF_WEBHOOK_ID, None)
+        cleaned.pop(CONF_CLOUDHOOK_URL, None)
         cleaned.pop(CONF_HOST, None)
         cleaned.pop(CONF_PORT, None)
     else:
+        cleaned.pop(CONF_WEBHOOK_ID, None)
+        cleaned.pop(CONF_CLOUDHOOK_URL, None)
         cleaned.pop(CONF_FIRESTAR_URL, None)
 
     fb_mode = cleaned.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
@@ -172,6 +193,8 @@ def _prune_unused_endpoint_keys(data: dict[str, Any]) -> dict[str, Any]:
         cleaned.pop(CONF_FALLBACK_FIRESTAR_URL, None)
         cleaned.pop(CONF_FALLBACK_HOST, None)
         cleaned.pop(CONF_FALLBACK_PORT, None)
+        if mode == CONN_ZEROG:
+            cleaned.pop(CONF_PASSWORD, None)
     elif fb_mode == CONN_FIRESTAR:
         cleaned.pop(CONF_FALLBACK_HOST, None)
         cleaned.pop(CONF_FALLBACK_PORT, None)
@@ -209,6 +232,8 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
         self._pending_data: dict[str, Any] = {}
         self._reauth_entry: ConfigEntry | None = None
         self._reconfigure_entry: ConfigEntry | None = None
+        self._primary_supplied_password: bool = False
+        self._created_cloudhook_wid: str | None = None
 
     @staticmethod
     @callback
@@ -271,7 +296,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Step 1: Choose primary connection mode (Firestar Link recommended)."""
+        """Step 1: Choose primary connection mode (ZeroG push recommended)."""
         if user_input is not None:
             mode = user_input[CONF_CONNECTION_MODE]
             if self._reconfigure_entry is not None:
@@ -282,21 +307,28 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                     self._pending_data[CONF_FALLBACK_MODE] = FALLBACK_NONE
             else:
                 self._pending_data = {CONF_CONNECTION_MODE: mode}
+            self._primary_supplied_password = False
+            if mode == CONN_ZEROG:
+                return await self.async_step_zerog()
             if mode == CONN_FIRESTAR:
                 return await self.async_step_firestar()
             if mode == CONN_LOCAL:
                 return await self.async_step_local()
             return await self.async_step_tailscale()
 
-        default_mode = self._pending_data.get(CONF_CONNECTION_MODE, CONN_FIRESTAR)
+        default_mode = self._pending_data.get(CONF_CONNECTION_MODE, CONN_ZEROG)
         schema = vol.Schema(
             {
                 vol.Required(CONF_CONNECTION_MODE, default=default_mode): SelectSelector(
                     SelectSelectorConfig(
                         options=[
                             SelectOptionDict(
+                                value=CONN_ZEROG,
+                                label="ZeroG Module (Real-time push, StarPilot testing) — Recommended",
+                            ),
+                            SelectOptionDict(
                                 value=CONN_FIRESTAR,
-                                label="Firestar Link (galaxy.firestar.link) — Recommended",
+                                label="Firestar Link (galaxy.firestar.link)",
                             ),
                             SelectOptionDict(
                                 value=CONN_LOCAL,
@@ -313,6 +345,81 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema)
+
+    async def async_step_zerog(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2 (Preferred): Configure ZeroG push webhook with optional direct fallback."""
+        webhook_id = self._pending_data.get(CONF_WEBHOOK_ID)
+        if not isinstance(webhook_id, str) or len(webhook_id) < 32:
+            webhook_id = secrets.token_hex(32)
+            self._pending_data[CONF_WEBHOOK_ID] = webhook_id
+
+        webhook_url, cloudhook_url, created_new = await async_generate_or_create_webhook_url(
+            self.hass,
+            webhook_id,
+            existing_cloudhook_url=self._pending_data.get(CONF_CLOUDHOOK_URL),
+        )
+        if cloudhook_url:
+            self._pending_data[CONF_CLOUDHOOK_URL] = cloudhook_url
+            if created_new:
+                self._created_cloudhook_wid = webhook_id
+
+        if user_input is not None:
+            device_name = (
+                str(user_input.get(CONF_DEVICE_NAME) or "").strip() or DEFAULT_NAME
+            )
+            fb_mode = user_input.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
+            self._pending_data.update(
+                {
+                    CONF_CONNECTION_MODE: CONN_ZEROG,
+                    CONF_WEBHOOK_ID: webhook_id,
+                    CONF_DEVICE_NAME: device_name,
+                    CONF_FALLBACK_MODE: fb_mode,
+                }
+            )
+            if fb_mode != FALLBACK_NONE:
+                return await self.async_step_fallback()
+
+            clean_data = _prune_unused_endpoint_keys(self._pending_data)
+            self._created_cloudhook_wid = None
+            if self._reconfigure_entry is not None:
+                return self.async_update_reload_and_abort(
+                    self._reconfigure_entry,
+                    title=device_name,
+                    data=clean_data,
+                )
+
+            # Use an independent random unique_id (never expose a prefix of the secret webhook_id).
+            unique_id = f"starpilot_zerog_{secrets.token_hex(8)}"
+            await self.async_set_unique_id(unique_id)
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(title=device_name, data=clean_data)
+
+        default_name = (
+            self._pending_data.get(CONF_DEVICE_NAME)
+            or (self._reconfigure_entry.title if self._reconfigure_entry else None)
+            or DEFAULT_NAME
+        )
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_DEVICE_NAME, default=default_name): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                ),
+                vol.Optional(
+                    CONF_FALLBACK_MODE,
+                    default=self._pending_data.get(CONF_FALLBACK_MODE, FALLBACK_NONE),
+                ): _fallback_selector(CONN_ZEROG),
+            }
+        )
+        return self.async_show_form(
+            step_id="zerog",
+            data_schema=schema,
+            description_placeholders={
+                "webhook_url": webhook_url,
+                "zerog_source": ZEROG_SOURCE_SHORTHAND,
+            },
+        )
 
     async def async_step_firestar(
         self, user_input: dict[str, Any] | None = None
@@ -338,6 +445,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
                     }
                 )
+                self._primary_supplied_password = bool(user_input[CONF_PASSWORD])
                 if self._pending_data[CONF_FALLBACK_MODE] != FALLBACK_NONE:
                     return await self.async_step_fallback()
                 return await self._async_validate_and_finish("firestar", errors)
@@ -377,6 +485,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
                     }
                 )
+                self._primary_supplied_password = bool(user_input.get(CONF_PASSWORD, ""))
                 if self._pending_data[CONF_FALLBACK_MODE] != FALLBACK_NONE:
                     return await self.async_step_fallback()
                 return await self._async_validate_and_finish("local", errors)
@@ -416,6 +525,7 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
                     }
                 )
+                self._primary_supplied_password = bool(user_input[CONF_PASSWORD])
                 if self._pending_data[CONF_FALLBACK_MODE] != FALLBACK_NONE:
                     return await self.async_step_fallback()
                 return await self._async_validate_and_finish("tailscale", errors)
@@ -661,7 +771,19 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors=errors,
             )
 
-        device_name = info.get("device_name") or DEFAULT_NAME
+        if self._pending_data.get(CONF_CONNECTION_MODE) == CONN_ZEROG:
+            chosen_name = str(self._pending_data.get(CONF_DEVICE_NAME) or "").strip()
+            device_name = (
+                chosen_name
+                if chosen_name and chosen_name != DEFAULT_NAME
+                else info.get("device_name") or chosen_name or DEFAULT_NAME
+            )
+        else:
+            device_name = (
+                info.get("device_name")
+                or self._pending_data.get(CONF_DEVICE_NAME)
+                or DEFAULT_NAME
+            )
         self._pending_data[CONF_DEVICE_NAME] = device_name
         clean_data = _prune_unused_endpoint_keys(self._pending_data)
 
@@ -670,7 +792,15 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
                 info["unique_id"],
                 exclude_entry_id=self._reconfigure_entry.entry_id,
             ):
+                if self._created_cloudhook_wid:
+                    await async_delete_cloudhook(self.hass, self._created_cloudhook_wid)
+                    self._created_cloudhook_wid = None
                 return self.async_abort(reason="already_configured")
+            # If reconfiguring away from ZeroG, delete any previously created cloudhook.
+            old_wid = self._reconfigure_entry.data.get(CONF_WEBHOOK_ID)
+            if old_wid and clean_data.get(CONF_CONNECTION_MODE) != CONN_ZEROG:
+                await async_delete_cloudhook(self.hass, old_wid)
+            self._created_cloudhook_wid = None
             return self.async_update_reload_and_abort(
                 self._reconfigure_entry,
                 title=device_name,
@@ -678,10 +808,20 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
         if self._entry_with_unique_id_exists(info["unique_id"]):
+            if self._created_cloudhook_wid:
+                await async_delete_cloudhook(self.hass, self._created_cloudhook_wid)
+                self._created_cloudhook_wid = None
             return self.async_abort(reason="already_configured")
         await self.async_set_unique_id(info["unique_id"])
         self._abort_if_unique_id_configured()
+        self._created_cloudhook_wid = None
         return self.async_create_entry(title=device_name, data=clean_data)
+
+    async def async_remove(self) -> None:
+        """Delete any newly created cloudhook if the user abandons the config flow."""
+        if self._created_cloudhook_wid:
+            await async_delete_cloudhook(self.hass, self._created_cloudhook_wid)
+            self._created_cloudhook_wid = None
 
     def _firestar_schema(self) -> vol.Schema:
         # Pre-fill https://galaxy.firestar.link/ and use TEXT input so pasting a bare slug also works.
@@ -755,8 +895,14 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _fallback_schema(self) -> vol.Schema:
         fb_mode = self._pending_data.get(CONF_FALLBACK_MODE, FALLBACK_NONE)
-        needs_password = fb_mode in (CONN_FIRESTAR, CONN_TAILSCALE) and not self._pending_data.get(
-            CONF_PASSWORD
+        is_zerog = self._pending_data.get(CONF_CONNECTION_MODE) == CONN_ZEROG
+        # Always keep the password field visible on fallback when primary did not supply one
+        # (including ZeroG mode, passwordless LAN, or after a mistyped fallback password).
+        needs_password = fb_mode in (CONN_FIRESTAR, CONN_TAILSCALE) and (
+            is_zerog or not self._primary_supplied_password
+        )
+        optional_local_password = (
+            is_zerog and fb_mode == CONN_LOCAL and not self._primary_supplied_password
         )
         fields: dict[Any, Any] = {}
         if fb_mode == CONN_FIRESTAR:
@@ -792,6 +938,10 @@ class StarPilotConfigFlow(ConfigFlow, domain=DOMAIN):
             fields[vol.Required(CONF_PASSWORD)] = TextSelector(
                 TextSelectorConfig(type=TextSelectorType.PASSWORD)
             )
+        elif optional_local_password:
+            fields[vol.Optional(CONF_PASSWORD, default="")] = TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            )
         return vol.Schema(fields)
 
 
@@ -816,94 +966,112 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
                 return self.async_create_entry(title="", data=cleaned)
 
         opts = self.config_entry.options
-        schema = vol.Schema(
+        is_pure_zerog = (
+            self.config_entry.data.get(CONF_CONNECTION_MODE) == CONN_ZEROG
+            and self.config_entry.data.get(CONF_FALLBACK_MODE, FALLBACK_NONE) == FALLBACK_NONE
+        )
+        fields: dict[Any, Any] = {}
+        if not is_pure_zerog:
+            fields.update(
+                {
+                    vol.Required(
+                        CONF_ACTIVE_SCAN_INTERVAL,
+                        default=int(
+                            opts.get(
+                                CONF_ACTIVE_SCAN_INTERVAL, DEFAULT_ACTIVE_SCAN_INTERVAL
+                            )
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=10,
+                            max=600,
+                            step=5,
+                            unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_HEAVY_SCAN_INTERVAL,
+                        default=int(
+                            opts.get(CONF_HEAVY_SCAN_INTERVAL, DEFAULT_HEAVY_SCAN_INTERVAL)
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=60,
+                            max=3600,
+                            step=30,
+                            unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_PARKED_POLL_MODE,
+                        default=str(
+                            opts.get(CONF_PARKED_POLL_MODE, DEFAULT_PARKED_POLL_MODE)
+                        ),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=PARKED_MODE_HEARTBEAT_ONLY,
+                                    label="Battery-safe heartbeat (12V + Sentry only while parked)",
+                                ),
+                                SelectOptionDict(
+                                    value=PARKED_MODE_PAUSE,
+                                    label="Pause polling while parked (post-drive sync + 30m 12V safety check)",
+                                ),
+                                SelectOptionDict(
+                                    value=PARKED_MODE_NORMAL,
+                                    label="Normal full polling while parked",
+                                ),
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_PARKED_SCAN_INTERVAL,
+                        default=int(
+                            opts.get(
+                                CONF_PARKED_SCAN_INTERVAL, DEFAULT_PARKED_SCAN_INTERVAL
+                            )
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=60,
+                            max=3600,
+                            step=60,
+                            unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_OFFLINE_SCAN_INTERVAL,
+                        default=int(
+                            opts.get(
+                                CONF_OFFLINE_SCAN_INTERVAL, DEFAULT_OFFLINE_SCAN_INTERVAL
+                            )
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=30,
+                            max=1800,
+                            step=30,
+                            unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_ENABLE_SENTRY_POLLING,
+                        default=bool(
+                            opts.get(
+                                CONF_ENABLE_SENTRY_POLLING, DEFAULT_ENABLE_SENTRY_POLLING
+                            )
+                        ),
+                    ): BooleanSelector(),
+                }
+            )
+        fields.update(
             {
-                vol.Required(
-                    CONF_ACTIVE_SCAN_INTERVAL,
-                    default=int(
-                        opts.get(
-                            CONF_ACTIVE_SCAN_INTERVAL, DEFAULT_ACTIVE_SCAN_INTERVAL
-                        )
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=10,
-                        max=600,
-                        step=5,
-                        unit_of_measurement="s",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_HEAVY_SCAN_INTERVAL,
-                    default=int(
-                        opts.get(CONF_HEAVY_SCAN_INTERVAL, DEFAULT_HEAVY_SCAN_INTERVAL)
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=60,
-                        max=3600,
-                        step=30,
-                        unit_of_measurement="s",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_PARKED_POLL_MODE,
-                    default=str(
-                        opts.get(CONF_PARKED_POLL_MODE, DEFAULT_PARKED_POLL_MODE)
-                    ),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=[
-                            SelectOptionDict(
-                                value=PARKED_MODE_HEARTBEAT_ONLY,
-                                label="Battery-safe heartbeat (12V + Sentry only while parked)",
-                            ),
-                            SelectOptionDict(
-                                value=PARKED_MODE_PAUSE,
-                                label="Pause polling while parked (post-drive sync + 30m 12V safety check)",
-                            ),
-                            SelectOptionDict(
-                                value=PARKED_MODE_NORMAL,
-                                label="Normal full polling while parked",
-                            ),
-                        ],
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_PARKED_SCAN_INTERVAL,
-                    default=int(
-                        opts.get(
-                            CONF_PARKED_SCAN_INTERVAL, DEFAULT_PARKED_SCAN_INTERVAL
-                        )
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=60,
-                        max=3600,
-                        step=60,
-                        unit_of_measurement="s",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_OFFLINE_SCAN_INTERVAL,
-                    default=int(
-                        opts.get(
-                            CONF_OFFLINE_SCAN_INTERVAL, DEFAULT_OFFLINE_SCAN_INTERVAL
-                        )
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=30,
-                        max=1800,
-                        step=30,
-                        unit_of_measurement="s",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
                 vol.Required(
                     CONF_LOW_VOLTAGE_THRESHOLD,
                     default=float(
@@ -920,14 +1088,6 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Required(
-                    CONF_ENABLE_SENTRY_POLLING,
-                    default=bool(
-                        opts.get(
-                            CONF_ENABLE_SENTRY_POLLING, DEFAULT_ENABLE_SENTRY_POLLING
-                        )
-                    ),
-                ): BooleanSelector(),
                 vol.Required(
                     CONF_SHOW_SIDEBAR_DASHBOARD,
                     default=bool(
@@ -951,6 +1111,7 @@ class StarPilotOptionsFlow(OptionsFlowWithReload):
                 ): BooleanSelector(),
             }
         )
+        schema = vol.Schema(fields)
         return self.async_show_form(
             step_id="init", data_schema=schema, errors=errors
         )

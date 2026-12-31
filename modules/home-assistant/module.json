@@ -1,0 +1,126 @@
+{
+  "id": "home-assistant",
+  "name": "Home Assistant Bridge",
+  "author": "rapmarz16",
+  "version": "0.1.20",
+  "experimental": true,
+  "channel": "stable",
+  "categories": [
+    "Connectivity",
+    "Utilities"
+  ],
+  "description": "Pushes live StarPilot driving state, GPS location, and local Galaxy telemetry straight to Home Assistant with zero Firestar Link polling.",
+  "notes": "Requires StarPilot with ZeroG support. Install while parked and restart if prompted. In Home Assistant, add the StarPilot integration in ZeroG mode and click Submit first, then paste the generated Webhook URL into ZeroG -> Installed -> Home Assistant Bridge -> Settings. To undo, disable or uninstall the module in ZeroG and restart.",
+  "pictures": [
+    "pictures/dashboard.png"
+  ],
+  "settings": [
+    {
+      "id": "webhookUrl",
+      "type": "secret",
+      "label": "Home Assistant Webhook URL",
+      "description": "Paste the Webhook URL shown during StarPilot setup in Home Assistant (HTTPS required outside local/Tailscale networks). Stored privately on your comma.",
+      "default": ""
+    },
+    {
+      "id": "galaxyPassword",
+      "type": "secret",
+      "label": "Local Galaxy Password (optional)",
+      "description": "Optional fallback only if loopback Galaxy requires password login. Most setups authenticate automatically on loopback.",
+      "default": ""
+    },
+    {
+      "id": "pushInterval",
+      "type": "slider",
+      "label": "Driving Push Interval (seconds)",
+      "description": "How often to push live updates to Home Assistant while driving.",
+      "min": 15,
+      "max": 300,
+      "step": 15,
+      "default": 30
+    },
+    {
+      "id": "parkedInterval",
+      "type": "slider",
+      "label": "Parked Check-In Interval (seconds)",
+      "description": "How often to check in with Home Assistant while parked (900s default stays well within comma Prime's 1 MiB/day service budget).",
+      "min": 60,
+      "max": 1800,
+      "step": 60,
+      "default": 900
+    },
+    {
+      "id": "sendLocation",
+      "type": "toggle",
+      "label": "Share GPS Location",
+      "description": "Include live and parked GPS coordinates and navigation destination in Home Assistant updates.",
+      "default": true
+    },
+    {
+      "id": "sendGalaxyStats",
+      "type": "toggle",
+      "label": "Include Local Galaxy Stats",
+      "description": "Include local 12V battery, temperatures, storage, drive totals, software status, and Sentry events on drive transitions and hourly parked checks.",
+      "default": true
+    },
+    {
+      "id": "allowRemoteActions",
+      "type": "toggle",
+      "label": "Allow Safe Home Assistant Actions",
+      "description": "Allow Home Assistant to relay non-driving actions (navigation destination, update checks, and Sentry alert toggles) on check-in.",
+      "default": true
+    },
+    {
+      "id": "allowSoftwareUpdates",
+      "type": "toggle",
+      "label": "Allow Parked Software Updates from HA",
+      "description": "Opt-in: allow Home Assistant to trigger parked StarPilot software downloads/installs on your configured target branch when 12V battery is healthy.",
+      "default": false
+    }
+  ],
+  "extension": {
+    "version": 1,
+    "access": [
+      "python",
+      "network",
+      "storage",
+      "location",
+      "navigation",
+      "display",
+      "actions"
+    ],
+    "service": {
+      "mode": "always",
+      "period": 15,
+      "events": [
+        "startup",
+        "tick",
+        "onroad",
+        "offroad",
+        "location",
+        "externalgps",
+        "navigation",
+        "power",
+        "action"
+      ]
+    },
+    "views": [
+      {
+        "id": "ha_status",
+        "surface": "galaxy.home",
+        "title": "Home Assistant",
+        "key": "status",
+        "accent": "#4DE8E8",
+        "style": "card"
+      },
+      {
+        "id": "ha_sync",
+        "surface": "galaxy.home",
+        "title": "Sync to Home Assistant",
+        "action": "sync_now",
+        "accent": "#9D72FF",
+        "style": "compact"
+      }
+    ]
+  }
+}

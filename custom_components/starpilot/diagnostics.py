@@ -9,9 +9,11 @@ from homeassistant.core import HomeAssistant
 
 from . import StarPilotConfigEntry
 from .const import (
+    CONF_CLOUDHOOK_URL,
     CONF_FALLBACK_FIRESTAR_URL,
     CONF_FIRESTAR_URL,
     CONF_PASSWORD,
+    CONF_WEBHOOK_ID,
 )
 
 TO_REDACT: frozenset[str] = frozenset(
@@ -19,7 +21,10 @@ TO_REDACT: frozenset[str] = frozenset(
         CONF_PASSWORD,
         CONF_FIRESTAR_URL,
         CONF_FALLBACK_FIRESTAR_URL,
+        CONF_WEBHOOK_ID,
+        CONF_CLOUDHOOK_URL,
         "url",
+        "webhook_url",
         "slug",
         "latitude",
         "longitude",

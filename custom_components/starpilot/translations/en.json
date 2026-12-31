@@ -3,9 +3,17 @@
     "step": {
       "user": {
         "title": "Connect to StarPilot (Unofficial)",
-        "description": "Unofficial community integration for StarPilot. Choose how Home Assistant should connect to your StarPilot Galaxy server. Firestar Link works from anywhere with zero extra setup on your comma device.",
+        "description": "Unofficial community integration for StarPilot. ZeroG Module push (currently on StarPilot `testing`) is recommended for instant real-time updates with zero Firestar Link polling; StarPilot `stable` users should pick Firestar Link, Local LAN, or Tailscale. Existing devices can switch modes anytime via Reconfigure.",
         "data": {
           "connection_mode": "Primary connection mode"
+        }
+      },
+      "zerog": {
+        "title": "ZeroG Module Setup (Recommended)",
+        "description": "Requires StarPilot with ZeroG (currently on `testing`).\n\n1. Copy this Webhook URL (you can view it anytime later via **Reconfigure -> ZeroG**):\n\n`{webhook_url}`\n\n2. Click **Submit** below first so Home Assistant activates the webhook.\n3. In Galaxy -> ZeroG -> Sources -> Add Source, enter `{zerog_source}`, install **Home Assistant Bridge**, and paste the Webhook URL into its Settings.\n\nOptionally pick a direct fallback below for instant parked camera snapshots and immediate on-demand commands.",
+        "data": {
+          "device_name": "Vehicle / device name",
+          "fallback_mode": "Optional direct fallback connection"
         }
       },
       "firestar": {

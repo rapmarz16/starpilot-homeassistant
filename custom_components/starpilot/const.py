@@ -8,7 +8,8 @@ DOMAIN: Final = "starpilot"
 MANUFACTURER: Final = "StarPilot"
 DEFAULT_NAME: Final = "StarPilot"
 
-# Connection modes
+# Connection modes (ZeroG push is preferred; direct polling modes follow)
+CONN_ZEROG: Final = "zerog"
 CONN_FIRESTAR: Final = "firestar_link"
 CONN_LOCAL: Final = "local_lan"
 CONN_TAILSCALE: Final = "tailscale"
@@ -30,6 +31,9 @@ CONF_FALLBACK_HOST: Final = "fallback_host"
 CONF_FALLBACK_PORT: Final = "fallback_port"
 CONF_DEVICE_NAME: Final = "device_name"
 CONF_DEVICE_ID: Final = "device_id"
+CONF_WEBHOOK_ID: Final = "webhook_id"
+CONF_CLOUDHOOK_URL: Final = "cloudhook_url"
+ZEROG_PROTOCOL_TAG: Final = "sp_ha_bridge_v1"
 
 # Fallback choices
 FALLBACK_NONE: Final = "none"
@@ -74,6 +78,10 @@ PRIMARY_FAILBACK_INTERVAL: Final = 600.0  # Retry primary endpoint every 10 min 
 CAMERA_CAPTURE_COOLDOWN: Final = 60.0  # Minimum seconds between parked camera captures
 MAX_IMAGE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JPEG responses
 MAX_JSON_BYTES: Final = 2 * 1024 * 1024  # 2 MiB safety cap on JSON responses
+MAX_WEBHOOK_BYTES: Final = 512 * 1024  # 512 KiB safety cap on incoming ZeroG webhook JSON
+ZEROG_STALE_MIN_SECONDS: Final = 900.0  # Grace window before marking a silent ZeroG car offline
+ZEROG_COMMAND_TTL_SECONDS: Final = 900.0  # Expire queued ZeroG commands after 15 min
+MAX_ZEROG_QUEUED_COMMANDS: Final = 16  # Bound queued ZeroG commands per car
 
 # Request timeouts (seconds)
 DEFAULT_REQUEST_TIMEOUT: Final = 8

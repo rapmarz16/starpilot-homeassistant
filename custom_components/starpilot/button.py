@@ -24,6 +24,7 @@ class StarPilotButtonDescription(ButtonEntityDescription):
     press_fn: Callable[[StarPilotDataUpdateCoordinator], Awaitable[None]]
     requires_online: bool = True
     requires_parked: bool = False
+    requires_direct_client: bool = False
 
 
 async def _press_refresh(coordinator: StarPilotDataUpdateCoordinator) -> None:
@@ -32,11 +33,9 @@ async def _press_refresh(coordinator: StarPilotDataUpdateCoordinator) -> None:
 
 async def _press_check_updates(coordinator: StarPilotDataUpdateCoordinator) -> None:
     try:
-        await coordinator.client.async_software_action("check")
+        await coordinator.async_software_action("check")
     except StarPilotError as err:
         raise HomeAssistantError(f"Unable to check for updates: {err}") from err
-    await coordinator.async_refresh_software()
-    coordinator.schedule_software_followup_refreshes()
 
 
 async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -> None:
@@ -61,21 +60,18 @@ async def _press_check_and_update(coordinator: StarPilotDataUpdateCoordinator) -
         )
     action = "install" if updater.get("finalizedUpdateReady") else "update"
     try:
-        await coordinator.client.async_software_action(action, branch=str(branch))
+        await coordinator.async_software_action(action, branch=str(branch))
     except StarPilotError as err:
         raise HomeAssistantError(f"Unable to update StarPilot: {err}") from err
-    await coordinator.async_refresh_software()
-    coordinator.schedule_software_followup_refreshes()
 
 
 async def _press_clear_destination(coordinator: StarPilotDataUpdateCoordinator) -> None:
     try:
-        await coordinator.client.async_clear_navigation_destination()
+        await coordinator.async_clear_navigation_destination()
     except StarPilotError as err:
         raise HomeAssistantError(
             f"Unable to clear navigation destination: {err}"
         ) from err
-    await coordinator.async_refresh_navigation()
 
 
 async def _press_capture_wide_snapshot(
@@ -125,6 +121,7 @@ BUTTON_DESCRIPTIONS: tuple[StarPilotButtonDescription, ...] = (
         press_fn=_press_capture_wide_snapshot,
         requires_online=True,
         requires_parked=True,
+        requires_direct_client=True,
     ),
 )
 
@@ -157,7 +154,9 @@ class StarPilotButton(StarPilotEntity, ButtonEntity):
 
     @property
     def available(self) -> bool:
-        """Refresh stays available offline; remote actions require online (and parked if needed)."""
+        """Refresh stays available offline; remote actions require online (and parked/direct if needed)."""
+        if self.entity_description.requires_direct_client and self.coordinator.client is None:
+            return False
         if not self.entity_description.requires_online:
             return True
         data = self.coordinator.data

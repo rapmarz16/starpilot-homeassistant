@@ -140,6 +140,14 @@ class StarPilotParkedCamera(StarPilotEntity, Camera):
             self._safe_write_state()
             raise HomeAssistantError(self._last_error)
 
+        if self.coordinator.client is None:
+            self._last_error = (
+                "Parked camera snapshots require an optional direct fallback connection "
+                "(Local LAN, Tailscale, or Firestar Link) configured in StarPilot -> Reconfigure"
+            )
+            self._safe_write_state()
+            raise HomeAssistantError(self._last_error)
+
         if data.low_voltage_backoff:
             self._last_error = "Skipped snapshot due to low 12V battery protection"
             self._safe_write_state()
