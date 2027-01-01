@@ -60,6 +60,8 @@ from .const import (
     STATE_STANDBY,
     STATE_UNKNOWN,
     TICK_DEADLINE_SECONDS,
+    VOLTAGE_TRANSIENT_COLD_FLOOR,
+    VOLTAGE_TRANSIENT_DROP_DELTA,
     ZEROG_COMMAND_TTL_SECONDS,
     ZEROG_STALE_MIN_SECONDS,
 )
@@ -131,6 +133,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._tick_optional_conn_errors: int = 0
         self._tick_rate_limited: bool = False
         self._last_error_log_mono: float | None = None
+        self._pending_low_voltage: float | None = None
         self._has_logged_offline: bool = False
         self._has_logged_low_voltage: bool = False
         self._software_followup_task: asyncio.Task[Any] | None = None
@@ -807,6 +810,7 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._cached.parked_polling_paused = False
         self._cached.low_voltage_backoff = False
         self._has_logged_low_voltage = False
+        self._pending_low_voltage = None
         # Clear parked post-drive flag so offline -> parked (LAN arrival) always syncs!
         self._parked_post_drive_synced = False
         self._parked_drive_stats_retries = 0
@@ -1147,16 +1151,49 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         return analysis.get("state") in ("ready", "failed", None)
 
     def _apply_system_summary(self, summary: dict[str, Any], now_mono: float) -> None:
-        """Update cached system summary, voltage freshness timestamp, and hardware model."""
-        self._cached.system_summary = summary
-        if isinstance(summary.get("storage"), dict) and summary["storage"]:
-            self._cached.storage_source = "galaxy"
-        voltage = summary.get("batteryVoltage")
-        if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
+        """Update cached system summary, filtering unconfirmed single-sample voltage sags."""
+        merged = dict(summary)
+        prev_v = self._finite_number(self._cached.system_summary.get("batteryVoltage"))
+        new_v = self._finite_number(merged.get("batteryVoltage"))
+
+        is_12v_low = (
+            new_v is not None
+            and new_v > MIN_12V_BUS_VOLTAGE
+            and new_v < self.low_voltage_threshold
+        )
+        is_transient_sag = is_12v_low and (
+            (
+                prev_v is not None
+                and prev_v >= self.low_voltage_threshold
+                and (prev_v - new_v) >= VOLTAGE_TRANSIENT_DROP_DELTA
+            )
+            or (prev_v is None and new_v < VOLTAGE_TRANSIENT_COLD_FLOOR)
+        )
+
+        if is_transient_sag and self._pending_low_voltage is None:
+            self._pending_low_voltage = new_v
+            _LOGGER.debug(
+                "StarPilot '%s' ignoring unconfirmed single-sample voltage dip (%s -> %.2fV); "
+                "will accept if next reading confirms",
+                self._cached.device_name,
+                f"{prev_v:.2f}V" if prev_v is not None else "none",
+                new_v,
+            )
+            if prev_v is not None:
+                merged["batteryVoltage"] = prev_v
+            else:
+                merged.pop("batteryVoltage", None)
+            self._last_voltage_check = now_mono
+        elif new_v is not None:
+            self._pending_low_voltage = None
             self._cached.last_voltage_at = now_mono
             self._last_voltage_check = now_mono
-        if isinstance(summary.get("deviceType"), str) and summary["deviceType"]:
-            self._cached.device_type = summary["deviceType"]
+
+        self._cached.system_summary = merged
+        if isinstance(merged.get("storage"), dict) and merged["storage"]:
+            self._cached.storage_source = "galaxy"
+        if isinstance(merged.get("deviceType"), str) and merged["deviceType"]:
+            self._cached.device_type = merged["deviceType"]
 
     async def _poll_navigation(self) -> None:
         nav = await self._safe_fetch(

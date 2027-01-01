@@ -314,3 +314,44 @@ async def test_software_followup_refreshes_run_and_cancel_cleanly() -> None:
     coord.async_cancel_pending_tasks()
     await asyncio.sleep(0)
     assert task.cancelled()
+
+
+async def test_transient_voltage_sag_filter_ignores_single_drop_and_confirms_sustained() -> None:
+    """Single-sample cranking/shutdown dips are ignored; sustained or gradual drains are accepted."""
+    hass = HomeAssistant()
+    entry = ConfigEntry(options={CONF_LOW_VOLTAGE_THRESHOLD: 12.0})
+    client = MockGalaxyClient()
+    client.device_state = dict(DEVICE_STATE_PARKED)
+    coord = StarPilotDataUpdateCoordinator(hass, client, entry)  # type: ignore[arg-type]
+
+    # 1. Cold-start extreme dip (< 11.5V) is held pending 2nd-sample confirmation
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 11.32}, 100.0)
+    assert "batteryVoltage" not in coord._cached.system_summary
+    assert coord._pending_low_voltage == 11.32
+
+    # Next reading recovers to healthy 12.74V -> pending dip cleared and healthy value accepted
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 12.74}, 130.0)
+    assert coord._cached.system_summary["batteryVoltage"] == 12.74
+    assert coord._pending_low_voltage is None
+
+    # 2. Sudden single-sample shutdown/harness dip (12.74V -> 11.32V) is ignored; 12.74V preserved
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 11.32}, 160.0)
+    assert coord._cached.system_summary["batteryVoltage"] == 12.74
+    assert coord._pending_low_voltage == 11.32
+
+    # If the car powers off right after, offline clears pending state without polluting 12.74V
+    coord._mark_offline("shutdown")
+    assert coord._pending_low_voltage is None
+    assert coord._cached.system_summary["batteryVoltage"] == 12.74
+
+    # 3. Sustained low voltage (two consecutive readings < 12.0V) IS accepted on sample #2
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 11.32}, 200.0)
+    assert coord._cached.system_summary["batteryVoltage"] == 12.74  # sample #1 held
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 11.30}, 230.0)
+    assert coord._cached.system_summary["batteryVoltage"] == 11.30  # sample #2 confirmed!
+    assert coord._pending_low_voltage is None
+
+    # 4. Gradual real drain (12.30V -> 11.85V, delta < 0.8V) is accepted immediately on sample #1
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 12.30}, 260.0)
+    coord._apply_system_summary({**SYSTEM_SUMMARY_NORMAL, "batteryVoltage": 11.85}, 290.0)
+    assert coord._cached.system_summary["batteryVoltage"] == 11.85
