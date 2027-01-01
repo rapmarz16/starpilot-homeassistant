@@ -2,7 +2,7 @@
   "id": "home-assistant",
   "name": "Home Assistant Bridge",
   "author": "rapmarz16",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "experimental": true,
   "channel": "stable",
   "categories": [

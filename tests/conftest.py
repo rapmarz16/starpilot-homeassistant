@@ -53,6 +53,7 @@ def _install_ha_shims() -> None:
     btn_mod = _make_mod("homeassistant.components.button")
     cam_mod = _make_mod("homeassistant.components.camera")
     dt_mod = _make_mod("homeassistant.components.device_tracker")
+    ev_mod = _make_mod("homeassistant.components.event")
     img_mod = _make_mod("homeassistant.components.image")
     sen_mod = _make_mod("homeassistant.components.sensor")
     sw_mod = _make_mod("homeassistant.components.switch")
@@ -661,6 +662,19 @@ def _install_ha_shims() -> None:
 
     dt_mod.SourceType = SourceType
     dt_mod.TrackerEntity = TrackerEntity
+
+    class EventEntity:
+        _attr_event_types: list[str] = []
+        _last_event_type: str | None = None
+        _last_event_attributes: dict[str, Any] | None = None
+
+        def _trigger_event(
+            self, event_type: str, event_attributes: dict[str, Any] | None = None
+        ) -> None:
+            self._last_event_type = event_type
+            self._last_event_attributes = dict(event_attributes or {})
+
+    ev_mod.EventEntity = EventEntity
 
     class ImageEntity:
         def __init__(self, hass: Any) -> None:

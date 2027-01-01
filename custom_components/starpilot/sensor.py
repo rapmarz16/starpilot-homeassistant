@@ -647,6 +647,35 @@ SENSOR_DESCRIPTIONS: tuple[StarPilotSensorEntityDescription, ...] = (
         else None,
         has_data_fn=lambda d: bool(d.navigation_status),
     ),
+    StarPilotSensorEntityDescription(
+        key="eta_home",
+        translation_key="eta_home",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_display_precision=0,
+        icon="mdi:home-clock-outline",
+        value_fn=lambda d: (
+            max(1, round(d.eta_home_seconds / 60.0))
+            if d.online and d.eta_home_seconds is not None and d.eta_home_seconds > 0
+            else 0
+            if d.online and d.eta_home_seconds == 0
+            else None
+        ),
+        attrs_fn=lambda d: {
+            "eta_seconds": round(d.eta_home_seconds)
+            if d.eta_home_seconds is not None
+            else None,
+            "source": d.eta_home_source,
+            "distance_to_home_km": (
+                round(d.distance_to_home_m / 1000.0, 2)
+                if d.distance_to_home_m is not None
+                else None
+            ),
+        }
+        if d.online and d.eta_home_seconds is not None
+        else None,
+        persist_offline=False,
+    ),
     # --- Pillar 4: Sentry Mode ---
     StarPilotSensorEntityDescription(
         key="sentry_event_count",

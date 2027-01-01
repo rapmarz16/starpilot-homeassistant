@@ -49,6 +49,7 @@ CONF_ENABLE_SENTRY_POLLING: Final = "enable_sentry_polling"
 CONF_SHOW_SIDEBAR_DASHBOARD: Final = "show_sidebar_dashboard"
 CONF_GEOCODER_URL: Final = "geocoder_url"
 CONF_GEOCODER_PROXIMITY_BIAS: Final = "geocoder_proximity_bias"
+CONF_ARRIVAL_LEAD_MINUTES: Final = "arrival_lead_minutes"
 
 # Parked polling modes
 PARKED_MODE_NORMAL: Final = "normal"
@@ -66,6 +67,7 @@ DEFAULT_ENABLE_SENTRY_POLLING: Final = True
 DEFAULT_SHOW_SIDEBAR_DASHBOARD: Final = True
 DEFAULT_GEOCODER_URL: Final = "https://nominatim.openstreetmap.org/search"
 DEFAULT_GEOCODER_PROXIMITY_BIAS: Final = True
+DEFAULT_ARRIVAL_LEAD_MINUTES: Final = 5
 
 # Battery protection & reliability guardrails
 PAUSE_VOLTAGE_CHECK_INTERVAL: Final = 1800  # 30 min slow 12V safety check in pause mode
@@ -122,9 +124,13 @@ PLATFORMS: Final[tuple[str, ...]] = (
     "button",
     "camera",
     "device_tracker",
+    "event",
     "image",
     "sensor",
     "switch",
     "text",
     "update",
 )
+
+# Home Assistant bus events
+EVENT_DRIVE_FINISHED: Final = f"{DOMAIN}_drive_finished"

@@ -25,6 +25,8 @@ DASHBOARD_TITLE = "StarPilot"
 DASHBOARD_ICON = "starpilot:logo"
 ICON_JS_URL_PATH = "/starpilot/starpilot-icons.js"
 ICON_JS_EXTRA_URL = f"{ICON_JS_URL_PATH}?v=1"
+CARD_JS_URL_PATH = "/starpilot/starpilot-card.js"
+CARD_JS_EXTRA_URL = f"{CARD_JS_URL_PATH}?v=1"
 LOGO_IMAGE_URL_PATH = "/starpilot/logo.png"
 _FRONTEND_STATE_KEY = f"{DOMAIN}_frontend_state"
 _STATIC_REGISTERED_KEY = f"{DOMAIN}_static_registered"
@@ -933,20 +935,21 @@ def async_unregister_theme(hass: HomeAssistant) -> None:
 
 
 async def async_register_icons(hass: HomeAssistant) -> None:
-    """Serve and register the `starpilot:logo` custom SVG icon and color brand logo."""
+    """Serve and register custom SVG icons, drop-in summary card JS, and color brand logo."""
     base_dir = Path(__file__).parent
     js_file = base_dir / "static" / "starpilot-icons.js"
+    card_file = base_dir / "static" / "starpilot-card.js"
     logo_file = base_dir / "brand" / "icon.png"
 
-    def _check_assets() -> tuple[bool, bool]:
-        return js_file.is_file(), logo_file.is_file()
+    def _check_assets() -> tuple[bool, bool, bool]:
+        return js_file.is_file(), card_file.is_file(), logo_file.is_file()
 
     exec_job = getattr(hass, "async_add_executor_job", None)
     if callable(exec_job):
-        has_js, has_logo = await exec_job(_check_assets)
+        has_js, has_card, has_logo = await exec_job(_check_assets)
     else:
-        has_js, has_logo = _check_assets()
-    if not has_js and not has_logo:
+        has_js, has_card, has_logo = _check_assets()
+    if not has_js and not has_card and not has_logo:
         return
 
     http = getattr(hass, "http", None)
@@ -959,6 +962,10 @@ async def async_register_icons(hass: HomeAssistant) -> None:
                 configs.append(
                     StaticPathConfig(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
                 )
+            if has_card:
+                configs.append(
+                    StaticPathConfig(CARD_JS_URL_PATH, str(card_file), cache_headers=True)
+                )
             if has_logo:
                 configs.append(
                     StaticPathConfig(LOGO_IMAGE_URL_PATH, str(logo_file), cache_headers=True)
@@ -969,35 +976,48 @@ async def async_register_icons(hass: HomeAssistant) -> None:
         elif hasattr(http, "register_static_path"):
             if has_js:
                 http.register_static_path(ICON_JS_URL_PATH, str(js_file), cache_headers=True)
+            if has_card:
+                http.register_static_path(CARD_JS_URL_PATH, str(card_file), cache_headers=True)
             if has_logo:
                 http.register_static_path(LOGO_IMAGE_URL_PATH, str(logo_file), cache_headers=True)
             hass.data[_STATIC_REGISTERED_KEY] = True
 
-    if not has_js:
+    if not has_js and not has_card:
         return
 
     try:
         from homeassistant.components import frontend
 
         if hasattr(frontend, "add_extra_js_url"):
-            frontend.add_extra_js_url(hass, ICON_JS_EXTRA_URL)
             state: dict[str, Any] = hass.data.setdefault(_FRONTEND_STATE_KEY, {})
-            state["icon_js_registered"] = True
+            if has_js:
+                frontend.add_extra_js_url(hass, ICON_JS_EXTRA_URL)
+                state["icon_js_registered"] = True
+            if has_card:
+                frontend.add_extra_js_url(hass, CARD_JS_EXTRA_URL)
+                state["card_js_registered"] = True
     except Exception as err:  # pragma: no cover - defensive
-        _LOGGER.debug("Skipping StarPilot custom icon JS registration: %s", err)
+        _LOGGER.debug("Skipping StarPilot custom JS registration: %s", err)
 
 
 def _async_unregister_icons(hass: HomeAssistant) -> None:
-    """Unregister the extra JS URL when the last StarPilot entry is unloaded."""
+    """Unregister extra JS URLs when the last StarPilot entry is unloaded."""
     state: dict[str, Any] | None = hass.data.get(_FRONTEND_STATE_KEY)
-    if state and state.pop("icon_js_registered", False):
+    if not state:
+        return
+    remove_icon = state.pop("icon_js_registered", False)
+    remove_card = state.pop("card_js_registered", False)
+    if remove_icon or remove_card:
         try:
             from homeassistant.components import frontend
 
             if hasattr(frontend, "remove_extra_js_url"):
-                frontend.remove_extra_js_url(hass, ICON_JS_EXTRA_URL)
+                if remove_icon:
+                    frontend.remove_extra_js_url(hass, ICON_JS_EXTRA_URL)
+                if remove_card:
+                    frontend.remove_extra_js_url(hass, CARD_JS_EXTRA_URL)
         except Exception as err:  # pragma: no cover - defensive
-            _LOGGER.debug("Unable to unregister StarPilot custom icon JS: %s", err)
+            _LOGGER.debug("Unable to unregister StarPilot custom JS: %s", err)
 
 
 async def async_sync_frontend(hass: HomeAssistant) -> None:

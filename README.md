@@ -29,7 +29,8 @@ Connects directly to **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** v
   - **Without comma power**: Clean offline handling (no noisy log spam), `RestoreSensor`/`RestoreEntity` persistence for both values and attributes so driving stats, last drive, storage, GPS pin, and version stay visible 24/7 while the car is off.
   - **With comma power**: Configurable **parked polling policy** (*Battery-safe heartbeat*, *Pause polling while parked* with slow 30-min 12V safety checks, or *Normal*), automatic **low-12V battery backoff protection**, Sentry Mode alerts/photos, and **cached parked snapshots** that only capture when you explicitly press the capture button or call `starpilot.capture_snapshot` (an open dashboard will never wake the camera).
 - **Safety-first boundary**: Never mutates driving behavior or vehicle control toggles. Read-only telemetry plus safe non-driving actions only (check, download, and install parked updates, push/clear navigation destinations, toggle Sentry Mode alerts, explicit parked camera snapshot, manual refresh).
-- **Zero-config editable StarPilot Galaxy Dashboard & Theme**: Automatically creates an editable **StarPilot** dashboard in your Home Assistant sidebar (pre-wired to each car's real entities—no YAML copy-paste or entity renaming) and registers the built-in **StarPilot Galaxy**-inspired dark/light theme. Any edits you make in the UI are saved in Home Assistant storage and **never overwritten** when you update StarPilot via HACS.
+- **Zero-config editable StarPilot Galaxy Dashboard, Drop-in Summary Card & Theme**: Automatically creates an editable **StarPilot** dashboard in your Home Assistant sidebar (pre-wired to each car's real entities—no YAML copy-paste or entity renaming), registers a drop-in **`custom:starpilot-card`** summary tile for your main Home dashboard, and registers the built-in **StarPilot Galaxy**-inspired dark/light theme. Any edits you make in the UI are saved in Home Assistant storage and **never overwritten** when you update StarPilot via HACS.
+- **Passive LAN Discovery (mDNS)**: On StarPilot `testing`, Home Assistant automatically discovers your comma on home Wi-Fi (`_sp-galaxy._tcp.local.`) and pre-fills its LAN address for ZeroG (with optional LAN fallback + local Galaxy link) or Local LAN setup.
 - **Multi-device ready**: Add one config entry per car with isolated per-car HTTP sessions.
 
 ---
@@ -37,7 +38,7 @@ Connects directly to **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** v
 ## Entities Created
 
 ### Driving Insights & Habits (`/api/device/state`, `/api/drives/stats`)
-- `binary_sensor.<car>_online`, `binary_sensor.<car>_driving`
+- `binary_sensor.<car>_online`, `binary_sensor.<car>_driving`, `event.<car>_drive` *(fires `finished` in HA Logbook + `starpilot_drive_finished` bus event on each newly analyzed drive)*
 - `sensor.<car>_vehicle_state` (`driving`, `standby`, `parked`, `offline`, `unknown`), `sensor.<car>_active_connection`, `sensor.<car>_last_seen` *(disabled by default to minimize recorder writes)*
 - **All-Time**: `total_distance`, `total_drive_time`, `total_drives`, `all_time_engagement`, `all_time_always_on_lateral` *(with `personal_records` & per-model breakdown attributes)*
 - **Weekly**: `weekly_distance`, `weekly_drive_time`, `weekly_drives`, `weekly_engagement`, `weekly_always_on_lateral`
@@ -48,12 +49,12 @@ Connects directly to **[StarPilot](https://github.com/StarPilotHQ/StarPilot)** v
 - `sensor.<car>_internal_storage_used`, `recording_ssd_used` *(comma 3 SSD, disabled by default)*
 - `sensor.<car>_active_driving_model`, `software_branch`, `updater_status` *(live updater feedback + `last_checked` / `detail` attributes)*, `crash_reports`, `map_status`
 - `update.<car>_starpilot_software` *(one-click download/install while parked and 12V is healthy)* and `update.<car>_agnos_os` *(read-only informational entity)*
-- `binary_sensor.<car>_update_available`, `low_voltage_battery_protection`, `parked_polling_paused`, `cached_parked_snapshot_available`
+- `binary_sensor.<car>_update_available`, `needs_attention` *(hysteresis-filtered sustained overheating, parked low-12V, or low-storage alerts)*, `low_voltage_battery_protection`, `parked_polling_paused`, `cached_parked_snapshot_available`
 - `button.<car>_refresh_now`, `button.<car>_check_for_updates`, `button.<car>_check_and_update` *(auto-refreshes updater status after pressing)*
 
 ### GPS & Navigation Automations (`/api/navigation/status`, `/api/navigation/action`)
 - `device_tracker.<car>_location` *(live GPS over Firestar Link/LAN/Tailscale, persists parked pin while offline)*
-- `sensor.<car>_navigation_status`, `sensor.<car>_navigation_destination`
+- `sensor.<car>_navigation_status`, `sensor.<car>_navigation_destination`, `sensor.<car>_eta_home`, `binary_sensor.<car>_arriving` *(tracks ETA to `zone.home` from active navigation or closing GPS trend)*
 - `text.<car>_send_destination` *(inline address/place search box right on the dashboard — accepts HA zones like `zone.work`, `lat, lon`, or free-text queries via configurable OpenStreetMap Nominatim lookup, and clears when emptied)*
 - `button.<car>_clear_navigation_destination`
 - Services: `starpilot.send_destination` *(accepts a Home Assistant `zone`, an address/place `query`, or explicit lat/lon)*, `starpilot.clear_destination`, `starpilot.check_updates`, `starpilot.refresh`, `starpilot.capture_snapshot`, `starpilot.rebuild_dashboard` *(admin only)*
@@ -114,7 +115,7 @@ Not sure which connection option fits your network? Start with this quick decisi
 ---
 
 ### Connection Setup
-After installing, restart Home Assistant. Go to **Settings → Devices & Services → Add Integration** and search for **StarPilot**.
+After installing, restart Home Assistant. If your comma is awake on the same home Wi-Fi (StarPilot `testing`), Home Assistant automatically discovers it under **Settings → Devices & Services** with its LAN address pre-filled for ZeroG or Local LAN; otherwise click **Add Integration** and search for **StarPilot**.
 
 1. **ZeroG Module (Recommended — Real-Time Push, StarPilot `testing`)**:
    - *Prerequisite:* Your comma must be able to reach your Home Assistant webhook URL — either via **Nabu Casa Cloud** (auto-generated HTTPS Cloudhook, no open router ports), a **shared Tailscale tailnet** (`http://100.x.x.x:8123/...`), a **public HTTPS reverse proxy / tunnel**, or **local home LAN** (for home Wi-Fi sync only). If HA isn't reachable remotely and you want away-from-home tracking, use **Firestar Link** below.
@@ -144,6 +145,7 @@ Open **Configure** on your StarPilot integration entry to customize:
   - `Pause polling while parked`: syncs post-drive stats, then sends only a minimal `/api/device/state` heartbeat plus a slow 30-minute 12V safety check so low-battery protection remains active.
   - `Normal full polling`: polls all endpoints while parked.
 - **Low 12V battery backoff threshold** (default `12.0V`): automatically lengthens the poll interval (minimum 30 min), throttles non-essential parked polling, and blocks parked camera snapshots and OTA installs whenever 12V drops below the threshold.
+- **Arriving home lead time** (default `5 min`): how many minutes before reaching `zone.home` `binary_sensor.<car>_arriving` turns on.
 - **Geocoder URL & Proximity Bias**: Customize the Nominatim-compatible search URL, clear it to disable all external address lookups (HA `zone.*` and `lat, lon` continue to work 100% locally), or toggle coarse regional proximity bias.
 
 ---
@@ -157,9 +159,10 @@ Open **Configure** on your StarPilot integration entry to customize:
 
 ---
 
-## Built-In Dashboard, Theme & Automation Blueprints
+## Built-In Dashboard, Summary Card, Theme & Automation Blueprints
 
 - **Built-in Editable Sidebar Dashboard & Theme (Automatic)**: Enabled by default—open **StarPilot** in your Home Assistant sidebar right after setup! Uses the auto-registered **StarPilot Galaxy**-inspired theme (`#070712` / `#9d72ff` / `#4de8e8` / `#5ce8d9`) and saves as a native Home Assistant Storage Dashboard so you can edit cards freely and keep your customizations across HACS updates. Admins can run **`starpilot.rebuild_dashboard`** anytime to regenerate it from the latest default template or after adding another car, or hide it in **Configure**.
+- **Drop-In Summary Card (`custom:starpilot-card`)**: Auto-registered in Home Assistant's card picker (**Edit Dashboard → Add Card → StarPilot Summary** or `type: custom:starpilot-card`) so you can place a compact vehicle tile (status/ETA, health alerts, 12V/engagement/Sentry-OTA, last drive, quick actions, and a one-tap link to `/starpilot-galaxy`) directly on your main Home dashboard.
 - **Optional Editable YAML Copies**:
   - Sample Dashboard: [`dashboards/starpilot_dashboard.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/dashboards/starpilot_dashboard.yaml)
   - Companion Theme: [`examples/themes/starpilot_galaxy.yaml`](https://github.com/rapmarz16/starpilot-homeassistant/blob/master/examples/themes/starpilot_galaxy.yaml)

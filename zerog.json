@@ -6,7 +6,7 @@
       "id": "home-assistant",
       "name": "Home Assistant Bridge",
       "author": "rapmarz16",
-      "version": "0.1.22",
+      "version": "0.1.23",
       "experimental": true,
       "channel": "stable",
       "description": "Pushes live StarPilot driving state, GPS location, and local Galaxy telemetry straight to Home Assistant with zero Firestar Link polling.",
@@ -132,7 +132,7 @@
         {
           "path": "extension/service.py",
           "size": 43534,
-          "sha256": "7f1a72a93007153fb661fdf4fc5ca1092bdd85d1e2716649a3597b1f8e3a630c"
+          "sha256": "468fd1b1ee9264b5354481faba7293759e5d7e9f8b956ca57e27537e743b07be"
         },
         {
           "path": "pictures/dashboard.png",

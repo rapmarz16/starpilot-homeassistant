@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -51,6 +52,7 @@ class StarPilotBinarySensorDescription(BinarySensorEntityDescription):
 
     value_fn: Callable[[StarPilotData], bool | None] | None = None
     coordinator_fn: Callable[[StarPilotDataUpdateCoordinator], bool | None] | None = None
+    attrs_fn: Callable[[StarPilotData], dict[str, Any] | None] | None = None
     restore_offline: bool = False
 
 
@@ -67,6 +69,39 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[StarPilotBinarySensorDescription, ...] = (
         device_class=BinarySensorDeviceClass.RUNNING,
         icon="mdi:car-cruise-control",
         value_fn=lambda d: d.online and d.vehicle_state == STATE_DRIVING,
+    ),
+    StarPilotBinarySensorDescription(
+        key="arriving",
+        translation_key="arriving",
+        icon="mdi:home-import-outline",
+        value_fn=lambda d: bool(d.online and d.arriving),
+        attrs_fn=lambda d: {
+            "eta_minutes": (
+                max(1, round(d.eta_home_seconds / 60.0))
+                if d.eta_home_seconds is not None and d.eta_home_seconds > 0
+                else 0
+                if d.eta_home_seconds == 0
+                else None
+            ),
+            "eta_source": d.eta_home_source,
+            "distance_to_home_km": (
+                round(d.distance_to_home_m / 1000.0, 2)
+                if d.distance_to_home_m is not None
+                else None
+            ),
+        },
+    ),
+    StarPilotBinarySensorDescription(
+        key="needs_attention",
+        translation_key="needs_attention",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:alert-circle-outline",
+        value_fn=lambda d: bool(d.health_alerts),
+        attrs_fn=lambda d: {
+            "alerts": list(d.health_alerts),
+            "alert_count": len(d.health_alerts),
+        },
     ),
     StarPilotBinarySensorDescription(
         key="update_available",
@@ -152,3 +187,16 @@ class StarPilotBinarySensor(StarPilotEntity, BinarySensorEntity, RestoreEntity):
         if self.entity_description.restore_offline:
             return self._restored_is_on
         return False
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return optional extra state attributes for this binary sensor."""
+        if self.entity_description.attrs_fn is None:
+            return None
+        data = self.coordinator.data
+        if data is None:
+            return None
+        attrs = self.entity_description.attrs_fn(data)
+        if attrs is None:
+            return None
+        return {k: v for k, v in attrs.items() if v is not None}

@@ -1,6 +1,14 @@
 {
   "config": {
+    "flow_title": "{name} ({host})",
     "step": {
+      "zeroconf_confirm": {
+        "title": "Discovered StarPilot on Home Network",
+        "description": "Found **{name}** at `{host}` on your local network. Choose how you want to connect — ZeroG push is recommended for instant real-time updates (with your discovered LAN IP pre-filled as an optional direct fallback).",
+        "data": {
+          "connection_mode": "Connection mode"
+        }
+      },
       "user": {
         "title": "Connect to StarPilot (Unofficial)",
         "description": "Unofficial community integration for StarPilot. ZeroG Module push (currently on StarPilot `testing`) is recommended for instant real-time updates with zero Firestar Link polling; StarPilot `stable` users should pick Firestar Link, Local LAN, or Tailscale. Existing devices can switch modes anytime via Reconfigure.",
@@ -10,7 +18,7 @@
       },
       "zerog": {
         "title": "ZeroG Module Setup (Recommended)",
-        "description": "Requires StarPilot with ZeroG (currently on `testing`).\n\n1. Copy this Webhook URL (you can view it anytime later via **Reconfigure -> ZeroG**):\n\n`{webhook_url}`\n\n2. Click **Submit** below first so Home Assistant activates the webhook.\n3. In Galaxy -> ZeroG -> Sources -> Add Source, enter `{zerog_source}`, install **Home Assistant Bridge**, and paste the Webhook URL into its Settings.\n\nOptionally pick a direct fallback below for instant parked camera snapshots and immediate on-demand commands.",
+        "description": "Requires StarPilot with ZeroG (currently on `testing`).{local_galaxy_hint}\n\n1. Copy this Webhook URL (you can view it anytime later via **Reconfigure -> ZeroG**):\n\n`{webhook_url}`\n\n2. Click **Submit** below first so Home Assistant activates the webhook.\n3. In Galaxy -> ZeroG -> Sources -> Add Source, enter `{zerog_source}`, install **Home Assistant Bridge**, and paste the Webhook URL into its Settings.\n\nOptionally pick a direct fallback below for instant parked camera snapshots and immediate on-demand commands.",
         "data": {
           "device_name": "Vehicle / device name",
           "fallback_mode": "Optional direct fallback connection"
@@ -95,6 +103,7 @@
           "parked_scan_interval": "Parked poll interval (seconds)",
           "offline_scan_interval": "Offline retry interval (seconds)",
           "low_voltage_threshold": "Low 12V battery backoff threshold (volts)",
+          "arrival_lead_minutes": "Arriving home lead time (minutes)",
           "enable_sentry_polling": "Poll Sentry Mode events & notifications",
           "show_sidebar_dashboard": "Show built-in StarPilot Galaxy dashboard in sidebar",
           "geocoder_url": "Nominatim geocoder search URL (blank disables external address search)",
@@ -110,6 +119,8 @@
     "binary_sensor": {
       "online": { "name": "Online" },
       "driving": { "name": "Driving" },
+      "arriving": { "name": "Arriving home" },
+      "needs_attention": { "name": "Needs attention" },
       "update_available": { "name": "Update available" },
       "low_voltage_backoff": { "name": "Low-voltage battery protection" },
       "parked_polling_paused": { "name": "Parked polling paused" },
@@ -129,6 +140,18 @@
     },
     "device_tracker": {
       "location": { "name": "Location" }
+    },
+    "event": {
+      "drive": {
+        "name": "Drive",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "finished": "Finished"
+            }
+          }
+        }
+      }
     },
     "image": {
       "latest_sentry_photo": { "name": "Latest Sentry photo" }
@@ -169,6 +192,7 @@
       "map_status": { "name": "Map status" },
       "navigation_status": { "name": "Navigation status" },
       "navigation_destination": { "name": "Navigation destination" },
+      "eta_home": { "name": "ETA home" },
       "sentry_event_count": { "name": "Sentry events" },
       "latest_sentry_event": { "name": "Latest Sentry event" }
     },

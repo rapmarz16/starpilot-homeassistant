@@ -322,7 +322,7 @@ def test_manifests_hassfest_strings_blueprints_and_dashboard_valid() -> None:
     assert manifest["domain"] == "starpilot"
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "device"
-    assert "zeroconf" not in manifest
+    assert manifest["zeroconf"] == ["_sp-galaxy._tcp.local."]
 
     # Verify manifest keys after domain/name are alphabetically sorted (hassfest requirement)
     keys = list(manifest.keys())

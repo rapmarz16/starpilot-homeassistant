@@ -3,47 +3,17 @@ blueprint:
   description: >
     Send a driving habits summary notification (distance, duration, engagement %,
     Always-On Lateral %, distracted moments, and driving model) when StarPilot
-    finishes analyzing a new drive.
+    fires a completed drive event.
   domain: automation
   source_url: https://github.com/rapmarz16/starpilot-homeassistant/blob/master/blueprints/automation/starpilot/post_drive_summary.yaml
   input:
-    last_drive_distance_sensor:
-      name: Last drive distance sensor
-      description: The StarPilot "Last drive distance" sensor entity.
+    drive_event_entity:
+      name: Drive event entity
+      description: The StarPilot "Drive" event entity (event.<car>_drive).
       selector:
         entity:
           filter:
-            - domain: sensor
-              device_class: distance
-              integration: starpilot
-    last_drive_duration_sensor:
-      name: Last drive duration sensor
-      selector:
-        entity:
-          filter:
-            - domain: sensor
-              device_class: duration
-              integration: starpilot
-    last_drive_engaged_sensor:
-      name: Last drive engagement sensor
-      selector:
-        entity:
-          filter:
-            - domain: sensor
-              integration: starpilot
-    last_drive_aol_sensor:
-      name: Last drive Always-On Lateral sensor
-      selector:
-        entity:
-          filter:
-            - domain: sensor
-              integration: starpilot
-    last_drive_distracted_sensor:
-      name: Last drive distracted moments sensor
-      selector:
-        entity:
-          filter:
-            - domain: sensor
+            - domain: event
               integration: starpilot
     notify_service:
       name: Notification action
@@ -55,32 +25,31 @@ mode: single
 
 triggers:
   - trigger: state
-    entity_id: !input last_drive_distance_sensor
-    attribute: route_id
+    entity_id: !input drive_event_entity
 
 conditions:
   - condition: template
     value_template: >
-      {% set new_id = trigger.to_state.attributes.get('route_id') if trigger.to_state else none %}
-      {% set old_id = trigger.from_state.attributes.get('route_id') if trigger.from_state else none %}
-      {% set from_ok = trigger.from_state is not none and trigger.from_state.state != 'unavailable' %}
-      {{ from_ok and new_id not in (none, '') and new_id != old_id }}
+      {{ trigger.to_state is not none
+         and trigger.to_state.state not in ('unavailable', 'unknown')
+         and trigger.to_state.attributes.get('event_type') == 'finished'
+         and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state) }}
 
 actions:
   - variables:
-      dist_entity: !input last_drive_distance_sensor
-      dur_entity: !input last_drive_duration_sensor
-      eng_entity: !input last_drive_engaged_sensor
-      aol_entity: !input last_drive_aol_sensor
-      dis_entity: !input last_drive_distracted_sensor
-      model_name: "{{ state_attr(dist_entity, 'model') | default('Unknown', true) }}"
+      attrs: "{{ trigger.to_state.attributes }}"
+      dist_km: "{{ attrs.get('distance_km', 0) }}"
+      dur_min: "{{ attrs.get('duration_minutes', 0) }}"
+      eng_pct: "{{ attrs.get('engaged_percent', 0) }}"
+      aol_pct: "{{ attrs.get('aol_percent', 0) }}"
+      distracted: "{{ attrs.get('distracted_moments', 0) }}"
+      model_name: "{{ attrs.get('model') | default('Unknown', true) }}"
   - action: !input notify_service
     data:
       title: "StarPilot Drive Complete"
       message: >
-        {{ states(dist_entity) }} {{ state_attr(dist_entity, 'unit_of_measurement') | default('km') }}
-        in {{ states(dur_entity) }} {{ state_attr(dur_entity, 'unit_of_measurement') | default('min') }} |
-        Engaged: {{ states(eng_entity) }}% |
-        AOL: {{ states(aol_entity) }}% |
-        Distracted: {{ states(dis_entity) }} |
+        {{ dist_km }} km in {{ dur_min }} min |
+        Engaged: {{ eng_pct }}% |
+        AOL: {{ aol_pct }}% |
+        Distracted: {{ distracted }} |
         Model: {{ model_name }}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import logging
@@ -26,6 +27,7 @@ from .api import (
 )
 from .const import (
     CONF_ACTIVE_SCAN_INTERVAL,
+    CONF_ARRIVAL_LEAD_MINUTES,
     CONF_CONNECTION_MODE,
     CONF_DEVICE_NAME,
     CONF_ENABLE_SENTRY_POLLING,
@@ -36,6 +38,7 @@ from .const import (
     CONF_PARKED_SCAN_INTERVAL,
     CONN_ZEROG,
     DEFAULT_ACTIVE_SCAN_INTERVAL,
+    DEFAULT_ARRIVAL_LEAD_MINUTES,
     DEFAULT_ENABLE_SENTRY_POLLING,
     DEFAULT_HEAVY_SCAN_INTERVAL,
     DEFAULT_LOW_VOLTAGE_THRESHOLD,
@@ -45,6 +48,7 @@ from .const import (
     DEFAULT_PARKED_SCAN_INTERVAL,
     DEFAULT_REQUEST_TIMEOUT,
     DOMAIN,
+    EVENT_DRIVE_FINISHED,
     LOW_VOLTAGE_MIN_INTERVAL,
     MAX_POST_DRIVE_RETRIES,
     MAX_ZEROG_QUEUED_COMMANDS,
@@ -65,6 +69,7 @@ from .const import (
     ZEROG_COMMAND_TTL_SECONDS,
     ZEROG_STALE_MIN_SECONDS,
 )
+from .insights import HealthMonitor, JourneyTracker, build_drive_event_payload
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_OPTIONAL_CONN_ERRORS_PER_TICK = 2
@@ -85,6 +90,11 @@ class StarPilotData:
     last_voltage_at: float | None = None
     low_voltage_backoff: bool = False
     parked_polling_paused: bool = False
+    arriving: bool = False
+    eta_home_seconds: float | None = None
+    eta_home_source: str | None = None
+    distance_to_home_m: float | None = None
+    health_alerts: tuple[str, ...] = ()
     native_storage_used_percent: float | None = None
     storage_source: str | None = None
 
@@ -137,6 +147,10 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._has_logged_offline: bool = False
         self._has_logged_low_voltage: bool = False
         self._software_followup_task: asyncio.Task[Any] | None = None
+        self._journey = JourneyTracker()
+        self._health = HealthMonitor()
+        self._drive_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._announced_route_id: str | None = None
         self.cameras: dict[str, Any] = {}
         self.sentry_image: Any | None = None
 
@@ -219,6 +233,99 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
                 CONF_ENABLE_SENTRY_POLLING, DEFAULT_ENABLE_SENTRY_POLLING
             )
         )
+
+    @property
+    def arrival_lead_minutes(self) -> int:
+        return int(
+            self.entry.options.get(
+                CONF_ARRIVAL_LEAD_MINUTES, DEFAULT_ARRIVAL_LEAD_MINUTES
+            )
+        )
+
+    def async_add_drive_listener(
+        self, listener: Callable[[dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Subscribe to finished-drive events and return an unsubscribe callback."""
+        self._drive_listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._drive_listeners:
+                self._drive_listeners.remove(listener)
+
+        return _remove
+
+    def _resolve_home_zone(self) -> tuple[tuple[float, float] | None, float]:
+        """Read Home Assistant's zone.home coordinates and radius safely."""
+        states = getattr(self.hass, "states", None)
+        zone = states.get("zone.home") if states is not None and hasattr(states, "get") else None
+        attrs = getattr(zone, "attributes", None) if zone is not None else None
+        lat = self._finite_number(attrs.get("latitude")) if isinstance(attrs, dict) else None
+        lon = self._finite_number(attrs.get("longitude")) if isinstance(attrs, dict) else None
+        radius = self._finite_number(attrs.get("radius")) if isinstance(attrs, dict) else None
+
+        if lat is None or lon is None:
+            cfg = getattr(self.hass, "config", None)
+            lat = self._finite_number(getattr(cfg, "latitude", None))
+            lon = self._finite_number(getattr(cfg, "longitude", None))
+
+        if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return None, 100.0
+        return (lat, lon), float(radius) if radius is not None and radius > 0 else 100.0
+
+    def _refresh_insights(self, now_mono: float) -> None:
+        """Update journey ETA/arriving state and hysteresis-filtered health alerts."""
+        home_center, home_radius = self._resolve_home_zone()
+        snap = self._journey.update(
+            now_mono,
+            vehicle_state=self._cached.vehicle_state,
+            navigation_status=self._cached.navigation_status,
+            home_center=home_center,
+            home_radius=home_radius,
+            lead_seconds=float(self.arrival_lead_minutes) * 60.0,
+        )
+        self._cached.arriving = snap.arriving
+        self._cached.eta_home_seconds = snap.eta_seconds
+        self._cached.eta_home_source = snap.eta_source
+        self._cached.distance_to_home_m = snap.distance_to_home_m
+
+        self._cached.health_alerts = self._health.update(
+            now_mono,
+            vehicle_state=self._cached.vehicle_state,
+            system_summary=self._cached.system_summary,
+            low_voltage_threshold=self.low_voltage_threshold,
+        )
+
+    def _maybe_emit_drive_finished(self) -> None:
+        """Emit a finished-drive event once per newly analyzed completed route."""
+        if (
+            self._cached.vehicle_state == STATE_DRIVING
+            or not self._drive_stats_settled(self._cached.drive_stats)
+        ):
+            return
+        extracted = build_drive_event_payload(self._cached.drive_stats)
+        if extracted is None:
+            return
+        route_id, payload = extracted
+        if self._announced_route_id is None:
+            # First settled route after startup seeds deduplication without firing historical drives.
+            self._announced_route_id = route_id
+            return
+        if route_id == self._announced_route_id:
+            return
+
+        self._announced_route_id = route_id
+        bus = getattr(self.hass, "bus", None)
+        if bus is not None and hasattr(bus, "async_fire"):
+            bus.async_fire(
+                EVENT_DRIVE_FINISHED,
+                {
+                    "entry_id": self.entry.entry_id,
+                    "device_name": self._cached.device_name,
+                    **payload,
+                },
+            )
+        for listener in list(self._drive_listeners):
+            listener(dict(payload))
 
     @property
     def is_zerog_mode(self) -> bool:
@@ -507,6 +614,9 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             and voltage > MIN_12V_BUS_VOLTAGE
             and voltage < self.low_voltage_threshold
         )
+
+        self._refresh_insights(now_mono)
+        self._maybe_emit_drive_finished()
 
         self.async_set_updated_data(self._cached)
         # Only drain commands when the bridge explicitly accepts them (never on action_followup or disabled actions).
@@ -809,6 +919,12 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
         self._cached.device_state = {"state": STATE_OFFLINE, "maxAgeMs": 0}
         self._cached.parked_polling_paused = False
         self._cached.low_voltage_backoff = False
+        snap = self._journey.reset_offline()
+        self._cached.arriving = snap.arriving
+        self._cached.eta_home_seconds = snap.eta_seconds
+        self._cached.eta_home_source = snap.eta_source
+        self._cached.distance_to_home_m = snap.distance_to_home_m
+        self._cached.health_alerts = self._health.reset_offline()
         self._has_logged_low_voltage = False
         self._pending_low_voltage = None
         # Clear parked post-drive flag so offline -> parked (LAN arrival) always syncs!
@@ -1004,6 +1120,9 @@ class StarPilotDataUpdateCoordinator(DataUpdateCoordinator[StarPilotData]):
             await self._poll_parked(now_mono, force_full=force_full)
         else:
             await self._poll_active(now_mono, force_full=force_full)
+
+        self._refresh_insights(now_mono)
+        self._maybe_emit_drive_finished()
 
         self._prev_vehicle_state = vehicle_state
         return self._cached
