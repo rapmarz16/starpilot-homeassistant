@@ -15,7 +15,7 @@ import time
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-MODULE_VERSION = "0.1.21"
+MODULE_VERSION = "0.1.22"
 SCHEMA_VERSION = 1
 PROTOCOL_TAG = "sp_ha_bridge_v1"
 LOCAL_GALAXY_HOST = "127.0.0.1"
